@@ -98,8 +98,8 @@ func (c Core) GetPart(ctx context.Context, bucketName, objectName, uploadID stri
 	if uploadID == "" {
 		return nil, GetPartInfo{}, errInvalidArgument("Upload ID cannot be empty.")
 	}
-	if partNumber < 1 || partNumber > defaultMaxPartsCount {
-		return nil, GetPartInfo{}, errInvalidArgument("Part number must be between 1 and " + strconv.Itoa(defaultMaxPartsCount) + ".")
+	if maxParts := c.limits.maxPartsCount(); partNumber < 1 || int64(partNumber) > maxParts {
+		return nil, GetPartInfo{}, errInvalidArgument("Part number must be between 1 and " + strconv.FormatInt(maxParts, 10) + ".")
 	}
 
 	urlValues := make(url.Values)

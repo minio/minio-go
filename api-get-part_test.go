@@ -113,3 +113,25 @@ func TestCoreGetPartWithoutServerSupport(t *testing.T) {
 		t.Fatalf("GetPart against a server answering ListParts: %v, want NotImplemented", err)
 	}
 }
+
+func TestCoreGetPartFollowsMaxPartsCount(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Amz-Multipart-Upload-Status", "IN_PROGRESS")
+		w.Write([]byte("x"))
+	}))
+	defer srv.Close()
+
+	clnt, err := New(srv.Listener.Addr().String(), &Options{Region: "us-east-1", UploadLimits: &UploadLimits{MaxPartsCount: 20000}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := Core{Client: clnt}
+	r, _, err := c.GetPart(context.Background(), "bucket", "object", "upload-1", 15000, GetPartOptions{})
+	if err != nil {
+		t.Fatalf("GetPart of part 15000 with MaxPartsCount 20000: %v", err)
+	}
+	r.Close()
+	if _, _, err := c.GetPart(context.Background(), "bucket", "object", "upload-1", 20001, GetPartOptions{}); err == nil {
+		t.Fatal("GetPart of part 20001 with MaxPartsCount 20000 succeeded, want an error")
+	}
+}
