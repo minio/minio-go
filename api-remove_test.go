@@ -21,6 +21,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 )
@@ -216,7 +217,8 @@ func TestRemoveObjectsWithIterReportsErrorIn200Response(t *testing.T) {
 		}
 		got = append(got, res.ObjectName)
 	}
-	if len(got) != len(keys) {
+	slices.Sort(got)
+	if !slices.Equal(got, keys) {
 		t.Fatalf("failed objects = %q, want %q", got, keys)
 	}
 }
