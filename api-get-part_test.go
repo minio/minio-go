@@ -26,11 +26,12 @@ import (
 )
 
 func TestCoreGetPart(t *testing.T) {
-	var gotQuery, gotRange, gotChecksumMode string
+	var gotQuery, gotRange, gotChecksumMode, gotPayer string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotQuery = r.URL.RawQuery
 		gotRange = r.Header.Get("Range")
 		gotChecksumMode = r.Header.Get("X-Amz-Checksum-Mode")
+		gotPayer = r.Header.Get("X-Amz-Request-Payer")
 		w.Header().Set("ETag", `"fba9dede5f27731c9771645a39863328"`)
 		w.Header().Set("Content-Range", "bytes 0-9/5242880")
 		w.Header().Set("X-Amz-Multipart-Upload-Status", "IN_PROGRESS")
@@ -47,10 +48,11 @@ func TestCoreGetPart(t *testing.T) {
 	}
 
 	opts := GetPartOptions{Checksum: true}
+	opts.Set("x-amz-request-payer", "requester")
 	if err := opts.SetRange(0, 9); err != nil {
 		t.Fatal(err)
 	}
-	r, info, err := Core{Client: clnt}.GetPart(context.Background(), "bucket", "object", "upload-1", 1, opts)
+	r, info, h, err := Core{Client: clnt}.GetPart(context.Background(), "bucket", "object", "upload-1", 1, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,6 +81,12 @@ func TestCoreGetPart(t *testing.T) {
 	if info != want {
 		t.Errorf("info %+v, want %+v", info, want)
 	}
+	if h.Get("X-Amz-Multipart-Upload-Status") != MultipartUploadInProgress {
+		t.Errorf("response headers %v lack the upload status", h)
+	}
+	if gotPayer != "requester" {
+		t.Errorf("x-amz-request-payer %q, want requester", gotPayer)
+	}
 }
 
 func TestCoreGetPartRejectsBadArguments(t *testing.T) {
@@ -91,7 +99,7 @@ func TestCoreGetPartRejectsBadArguments(t *testing.T) {
 		{"upload-1", 0},
 		{"upload-1", -1},
 	} {
-		if _, _, err := c.GetPart(context.Background(), "bucket", "object", tc.uploadID, tc.partNumber, GetPartOptions{}); err == nil {
+		if _, _, _, err := c.GetPart(context.Background(), "bucket", "object", tc.uploadID, tc.partNumber, GetPartOptions{}); err == nil {
 			t.Errorf("GetPart(%q, %d) succeeded, want an error", tc.uploadID, tc.partNumber)
 		}
 	}
@@ -100,6 +108,7 @@ func TestCoreGetPartRejectsBadArguments(t *testing.T) {
 func TestCoreGetPartWithoutServerSupport(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/xml")
+		w.Header().Set("X-Amz-Request-Id", "req-1")
 		w.Write([]byte("<ListPartsResult></ListPartsResult>"))
 	}))
 	defer srv.Close()
@@ -108,9 +117,9 @@ func TestCoreGetPartWithoutServerSupport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = Core{Client: clnt}.GetPart(context.Background(), "bucket", "object", "upload-1", 1, GetPartOptions{})
-	if got := ToErrorResponse(err).Code; got != "NotImplemented" {
-		t.Fatalf("GetPart against a server answering ListParts: %v, want NotImplemented", err)
+	_, _, _, err = Core{Client: clnt}.GetPart(context.Background(), "bucket", "object", "upload-1", 1, GetPartOptions{})
+	if e := ToErrorResponse(err); e.Code != "NotImplemented" || e.StatusCode != http.StatusOK || e.RequestID != "req-1" {
+		t.Fatalf("GetPart against a server answering ListParts: %+v, want NotImplemented with the response's status and request ID", e)
 	}
 }
 
@@ -128,7 +137,7 @@ func TestCoreGetPartLeavesUpperBoundToServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = Core{Client: clnt}.GetPart(context.Background(), "bucket", "object", "upload-1", 10001, GetPartOptions{})
+	_, _, _, err = Core{Client: clnt}.GetPart(context.Background(), "bucket", "object", "upload-1", 10001, GetPartOptions{})
 	if got := ToErrorResponse(err).Code; got != "InvalidArgument" {
 		t.Fatalf("GetPart of part 10001: %v, want the server's InvalidArgument", err)
 	}

@@ -23,7 +23,6 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
-	"strings"
 
 	"github.com/minio/minio-go/v7/pkg/s3utils"
 )
@@ -40,10 +39,21 @@ const (
 
 // GetPartOptions are the options for GetPart.
 type GetPartOptions struct {
-	// Checksum asks the server to return the part's checksums.
+	// Checksum asks for the part's checksums. None are returned for a range,
+	// and AWS S3 returns none for a completed FULL_OBJECT upload.
 	Checksum bool
 
 	rangeHeader string
+	headers     map[string]string
+}
+
+// Set adds a request header, such as x-amz-request-payer or
+// x-amz-expected-bucket-owner.
+func (o *GetPartOptions) Set(key, value string) {
+	if o.headers == nil {
+		o.headers = make(map[string]string)
+	}
+	o.headers[http.CanonicalHeaderKey(key)] = value
 }
 
 // SetRange reads only bytes start to end of the part. It takes the same
@@ -86,21 +96,26 @@ type GetPartInfo struct {
 }
 
 // GetPart reads part partNumber of the multipart upload uploadID, while the
-// upload is in progress or after it completed. The caller must close the
-// returned reader.
-func (c Core) GetPart(ctx context.Context, bucketName, objectName, uploadID string, partNumber int, opts GetPartOptions) (io.ReadCloser, GetPartInfo, error) {
+// upload is in progress or after it completed, and returns the response
+// headers. The caller must close the returned reader.
+//
+// A server without GetPart answers in one of three ways. MinIO and AIStor
+// releases without it answer an upload in progress with ListParts, which
+// GetPart reports as NotImplemented, and a completed upload with NoSuchUpload.
+// AWS S3 answers MethodNotAllowed where GetPart is not available.
+func (c Core) GetPart(ctx context.Context, bucketName, objectName, uploadID string, partNumber int, opts GetPartOptions) (io.ReadCloser, GetPartInfo, http.Header, error) {
 	if err := s3utils.CheckValidBucketName(bucketName); err != nil {
-		return nil, GetPartInfo{}, err
+		return nil, GetPartInfo{}, nil, err
 	}
 	if err := s3utils.CheckValidObjectName(objectName); err != nil {
-		return nil, GetPartInfo{}, err
+		return nil, GetPartInfo{}, nil, err
 	}
 	if uploadID == "" {
-		return nil, GetPartInfo{}, errInvalidArgument("Upload ID cannot be empty.")
+		return nil, GetPartInfo{}, nil, errInvalidArgument("Upload ID cannot be empty.")
 	}
 	// As in UploadPart, the server enforces the upper bound.
 	if partNumber <= 0 {
-		return nil, GetPartInfo{}, errInvalidArgument("Part number cannot be negative or equal to zero.")
+		return nil, GetPartInfo{}, nil, errInvalidArgument("Part number cannot be negative or equal to zero.")
 	}
 
 	urlValues := make(url.Values)
@@ -109,6 +124,9 @@ func (c Core) GetPart(ctx context.Context, bucketName, objectName, uploadID stri
 	urlValues.Set("uploadId", uploadID)
 
 	headers := make(http.Header)
+	for k, v := range opts.headers {
+		headers.Set(k, v)
+	}
 	if opts.rangeHeader != "" {
 		headers.Set("Range", opts.rangeHeader)
 	}
@@ -124,11 +142,11 @@ func (c Core) GetPart(ctx context.Context, bucketName, objectName, uploadID stri
 		contentSHA256Hex: emptySHA256Hex,
 	})
 	if err != nil {
-		return nil, GetPartInfo{}, err
+		return nil, GetPartInfo{}, nil, err
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 		defer closeResponse(resp)
-		return nil, GetPartInfo{}, httpRespToErrorResponse(resp, bucketName, objectName)
+		return nil, GetPartInfo{}, nil, httpRespToErrorResponse(resp, bucketName, objectName)
 	}
 
 	h := resp.Header
@@ -153,20 +171,18 @@ func (c Core) GetPart(ctx context.Context, bucketName, objectName, uploadID stri
 		ChecksumXXHash128:    h.Get(amzChecksumXXHash128),
 	}
 	if info.UploadStatus == "" {
-		// A server without GetPart answers the request as ListParts.
+		// A MinIO or AIStor server without GetPart answers an upload in
+		// progress as ListParts.
 		closeResponse(resp)
-		return nil, GetPartInfo{}, ErrorResponse{
-			StatusCode: http.StatusNotImplemented,
+		return nil, GetPartInfo{}, nil, ErrorResponse{
+			StatusCode: resp.StatusCode,
 			Code:       "NotImplemented",
 			Message:    "The server does not support GetPart.",
 			BucketName: bucketName,
 			Key:        objectName,
+			RequestID:  h.Get("x-amz-request-id"),
+			HostID:     h.Get("x-amz-id-2"),
 		}
 	}
-	if info.Size < 0 {
-		if n, err := strconv.ParseInt(strings.TrimSpace(h.Get("Content-Length")), 10, 64); err == nil {
-			info.Size = n
-		}
-	}
-	return resp.Body, info, nil
+	return resp.Body, info, h, nil
 }

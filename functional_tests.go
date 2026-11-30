@@ -3557,25 +3557,33 @@ func testGetPart() {
 	defer cleanupBucket(bucketName, client)
 
 	ctx := context.Background()
-	uploadID, err := c.NewMultipartUpload(ctx, bucketName, objectName, minio.PutObjectOptions{})
+	uploadID, err := c.NewMultipartUpload(ctx, bucketName, objectName, minio.PutObjectOptions{
+		UserMetadata: map[string]string{"X-Amz-Checksum-Algorithm": "CRC32C"},
+	})
 	if err != nil {
 		logError(testName, function, args, startTime, "", "NewMultipartUpload failed", err)
 		return
+	}
+	crc32c := func(b []byte) string {
+		sum := crc32.Checksum(b, crc32.MakeTable(crc32.Castagnoli))
+		return base64.StdEncoding.EncodeToString([]byte{byte(sum >> 24), byte(sum >> 16), byte(sum >> 8), byte(sum)})
 	}
 	part1 := bytes.Repeat([]byte("a"), 5*humanize.MiByte)
 	part2 := []byte("the last part")
 	var completed []minio.CompletePart
 	for i, data := range [][]byte{part1, part2} {
-		p, err := c.PutObjectPart(ctx, bucketName, objectName, uploadID, i+1, bytes.NewReader(data), int64(len(data)), minio.PutObjectPartOptions{})
+		p, err := c.PutObjectPart(ctx, bucketName, objectName, uploadID, i+1, bytes.NewReader(data), int64(len(data)), minio.PutObjectPartOptions{
+			CustomHeader: http.Header{"X-Amz-Checksum-Crc32c": {crc32c(data)}},
+		})
 		if err != nil {
 			logError(testName, function, args, startTime, "", "PutObjectPart failed", err)
 			return
 		}
-		completed = append(completed, minio.CompletePart{PartNumber: p.PartNumber, ETag: p.ETag})
+		completed = append(completed, minio.CompletePart{PartNumber: p.PartNumber, ETag: p.ETag, ChecksumCRC32C: p.ChecksumCRC32C})
 	}
 
-	getPart := func(partNumber int, opts minio.GetPartOptions) ([]byte, minio.GetPartInfo, error) {
-		r, info, err := c.GetPart(ctx, bucketName, objectName, uploadID, partNumber, opts)
+	getPart := func(id string, partNumber int, opts minio.GetPartOptions) ([]byte, minio.GetPartInfo, error) {
+		r, info, _, err := c.GetPart(ctx, bucketName, objectName, id, partNumber, opts)
 		if err != nil {
 			return nil, info, err
 		}
@@ -3584,7 +3592,7 @@ func testGetPart() {
 		return b, info, err
 	}
 
-	got, info, err := getPart(1, minio.GetPartOptions{})
+	got, info, err := getPart(uploadID, 1, minio.GetPartOptions{})
 	if minio.ToErrorResponse(err).Code == "NotImplemented" {
 		logIgnored(testName, function, args, startTime, "Server does not support GetPart")
 		return
@@ -3597,30 +3605,56 @@ func testGetPart() {
 		logError(testName, function, args, startTime, "", "GetPart in progress returned the wrong part", fmt.Errorf("status %q, %d bytes, ETag %q", info.UploadStatus, len(got), info.ETag))
 		return
 	}
+	if info.ChecksumCRC32C != "" {
+		logError(testName, function, args, startTime, "", "GetPart returned a checksum without x-amz-checksum-mode", fmt.Errorf("CRC32C %q", info.ChecksumCRC32C))
+		return
+	}
+	if _, info, err = getPart(uploadID, 1, minio.GetPartOptions{Checksum: true}); err != nil || info.ChecksumCRC32C != crc32c(part1) {
+		logError(testName, function, args, startTime, "", "GetPart with Checksum returned the wrong checksum", fmt.Errorf("CRC32C %q, want %q: %v", info.ChecksumCRC32C, crc32c(part1), err))
+		return
+	}
 
 	var opts minio.GetPartOptions
 	if err := opts.SetRange(0, 9); err != nil {
 		logError(testName, function, args, startTime, "", "SetRange failed", err)
 		return
 	}
-	got, info, err = getPart(1, opts)
-	if err != nil || !bytes.Equal(got, part1[:10]) || info.ContentRange != fmt.Sprintf("bytes 0-9/%d", len(part1)) {
-		logError(testName, function, args, startTime, "", "GetPart range returned the wrong bytes", fmt.Errorf("%d bytes, Content-Range %q: %v", len(got), info.ContentRange, err))
+	got, info, err = getPart(uploadID, 1, opts)
+	if err != nil || !bytes.Equal(got, part1[:10]) || info.ContentRange != fmt.Sprintf("bytes 0-9/%d", len(part1)) || info.Size != 10 {
+		logError(testName, function, args, startTime, "", "GetPart range returned the wrong bytes", fmt.Errorf("%d bytes, Content-Range %q, Size %d: %v", len(got), info.ContentRange, info.Size, err))
 		return
 	}
 
-	if _, _, err := getPart(3, minio.GetPartOptions{}); minio.ToErrorResponse(err).Code != "NoSuchPart" {
+	if _, _, err := getPart(uploadID, 3, minio.GetPartOptions{}); minio.ToErrorResponse(err).Code != "NoSuchPart" {
 		logError(testName, function, args, startTime, "", "GetPart of a missing part should fail with NoSuchPart", err)
 		return
 	}
 
-	if _, err := c.CompleteMultipartUpload(ctx, bucketName, objectName, uploadID, completed, minio.PutObjectOptions{}); err != nil {
+	ui, err := c.CompleteMultipartUpload(ctx, bucketName, objectName, uploadID, completed, minio.PutObjectOptions{})
+	if err != nil {
 		logError(testName, function, args, startTime, "", "CompleteMultipartUpload failed", err)
 		return
 	}
-	got, info, err = getPart(2, minio.GetPartOptions{})
+	got, info, err = getPart(uploadID, 2, minio.GetPartOptions{})
 	if err != nil || info.UploadStatus != minio.MultipartUploadCompleted || !bytes.Equal(got, part2) {
 		logError(testName, function, args, startTime, "", "GetPart after completion returned the wrong part", fmt.Errorf("status %q, %d bytes: %v", info.UploadStatus, len(got), err))
+		return
+	}
+	if info.ETag != completed[1].ETag || info.VersionID != ui.VersionID {
+		logError(testName, function, args, startTime, "", "GetPart after completion returned the wrong ETag or version", fmt.Errorf("ETag %q version %q, want %q %q", info.ETag, info.VersionID, completed[1].ETag, ui.VersionID))
+		return
+	}
+
+	if _, _, err := getPart(uploadID+"x", 1, minio.GetPartOptions{}); minio.ToErrorResponse(err).Code != "NoSuchUpload" {
+		logError(testName, function, args, startTime, "", "GetPart of an unknown upload ID should fail with NoSuchUpload", err)
+		return
+	}
+	if _, err := c.PutObject(ctx, bucketName, objectName, bytes.NewReader(part2), int64(len(part2)), "", "", minio.PutObjectOptions{}); err != nil {
+		logError(testName, function, args, startTime, "", "PutObject failed", err)
+		return
+	}
+	if _, _, err := getPart(uploadID, 2, minio.GetPartOptions{}); minio.ToErrorResponse(err).Code != "NoSuchUpload" {
+		logError(testName, function, args, startTime, "", "GetPart of an overwritten upload should fail with NoSuchUpload", err)
 		return
 	}
 
