@@ -3525,6 +3525,108 @@ func testPutObjectWithAutomaticChecksums() {
 	logSuccess(testName, function, args, startTime)
 }
 
+func testGetPart() {
+	startTime := time.Now()
+	testName := getFuncName()
+	function := "GetPart(ctx, bucketName, objectName, uploadID, partNumber, opts)"
+	args := map[string]interface{}{
+		"bucketName": "",
+		"objectName": "",
+	}
+
+	if !isFullMode() {
+		logIgnored(testName, function, args, startTime, "Skipping functional tests for short/quick runs")
+		return
+	}
+
+	client, err := NewClient(ClientConfig{})
+	if err != nil {
+		logError(testName, function, args, startTime, "", "MinIO client object creation failed", err)
+		return
+	}
+	c := minio.Core{Client: client}
+
+	bucketName := randString(60, rand.NewSource(time.Now().UnixNano()), "minio-go-test-")
+	args["bucketName"] = bucketName
+	objectName := randString(60, rand.NewSource(time.Now().UnixNano()), "")
+	args["objectName"] = objectName
+	if err = c.MakeBucket(context.Background(), bucketName, minio.MakeBucketOptions{Region: "us-east-1"}); err != nil {
+		logError(testName, function, args, startTime, "", "Make bucket failed", err)
+		return
+	}
+	defer cleanupBucket(bucketName, client)
+
+	ctx := context.Background()
+	uploadID, err := c.NewMultipartUpload(ctx, bucketName, objectName, minio.PutObjectOptions{})
+	if err != nil {
+		logError(testName, function, args, startTime, "", "NewMultipartUpload failed", err)
+		return
+	}
+	part1 := bytes.Repeat([]byte("a"), 5*humanize.MiByte)
+	part2 := []byte("the last part")
+	var completed []minio.CompletePart
+	for i, data := range [][]byte{part1, part2} {
+		p, err := c.PutObjectPart(ctx, bucketName, objectName, uploadID, i+1, bytes.NewReader(data), int64(len(data)), minio.PutObjectPartOptions{})
+		if err != nil {
+			logError(testName, function, args, startTime, "", "PutObjectPart failed", err)
+			return
+		}
+		completed = append(completed, minio.CompletePart{PartNumber: p.PartNumber, ETag: p.ETag})
+	}
+
+	getPart := func(partNumber int, opts minio.GetPartOptions) ([]byte, minio.GetPartInfo, error) {
+		r, info, err := c.GetPart(ctx, bucketName, objectName, uploadID, partNumber, opts)
+		if err != nil {
+			return nil, info, err
+		}
+		defer r.Close()
+		b, err := io.ReadAll(r)
+		return b, info, err
+	}
+
+	got, info, err := getPart(1, minio.GetPartOptions{})
+	if minio.ToErrorResponse(err).Code == "NotImplemented" {
+		logIgnored(testName, function, args, startTime, "Server does not support GetPart")
+		return
+	}
+	if err != nil {
+		logError(testName, function, args, startTime, "", "GetPart in progress failed", err)
+		return
+	}
+	if info.UploadStatus != minio.MultipartUploadInProgress || !bytes.Equal(got, part1) || info.ETag != completed[0].ETag {
+		logError(testName, function, args, startTime, "", "GetPart in progress returned the wrong part", fmt.Errorf("status %q, %d bytes, ETag %q", info.UploadStatus, len(got), info.ETag))
+		return
+	}
+
+	var opts minio.GetPartOptions
+	if err := opts.SetRange(0, 9); err != nil {
+		logError(testName, function, args, startTime, "", "SetRange failed", err)
+		return
+	}
+	got, info, err = getPart(1, opts)
+	if err != nil || !bytes.Equal(got, part1[:10]) || info.ContentRange != fmt.Sprintf("bytes 0-9/%d", len(part1)) {
+		logError(testName, function, args, startTime, "", "GetPart range returned the wrong bytes", fmt.Errorf("%d bytes, Content-Range %q: %v", len(got), info.ContentRange, err))
+		return
+	}
+
+	if _, _, err := getPart(3, minio.GetPartOptions{}); minio.ToErrorResponse(err).Code != "NoSuchPart" {
+		logError(testName, function, args, startTime, "", "GetPart of a missing part should fail with NoSuchPart", err)
+		return
+	}
+
+	if _, err := c.CompleteMultipartUpload(ctx, bucketName, objectName, uploadID, completed, minio.PutObjectOptions{}); err != nil {
+		logError(testName, function, args, startTime, "", "CompleteMultipartUpload failed", err)
+		return
+	}
+	got, info, err = getPart(2, minio.GetPartOptions{})
+	if err != nil || info.UploadStatus != minio.MultipartUploadCompleted || !bytes.Equal(got, part2) {
+		logError(testName, function, args, startTime, "", "GetPart after completion returned the wrong part", fmt.Errorf("status %q, %d bytes: %v", info.UploadStatus, len(got), err))
+		return
+	}
+
+	logSuccess(testName, function, args, startTime)
+}
+
 func testGetObjectAttributes() {
 	startTime := time.Now()
 	testName := getFuncName()
@@ -15972,6 +16074,7 @@ func main() {
 		testCors()
 		testListMultipartUpload()
 		testGetObjectAttributes()
+		testGetPart()
 		testGetObjectAttributesErrorCases()
 		testMakeBucketErrorV2()
 		testGetObjectClosedTwiceV2()
