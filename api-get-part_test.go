@@ -89,7 +89,7 @@ func TestCoreGetPartRejectsBadArguments(t *testing.T) {
 	}{
 		{"", 1},
 		{"upload-1", 0},
-		{"upload-1", 10001},
+		{"upload-1", -1},
 	} {
 		if _, _, err := c.GetPart(context.Background(), "bucket", "object", tc.uploadID, tc.partNumber, GetPartOptions{}); err == nil {
 			t.Errorf("GetPart(%q, %d) succeeded, want an error", tc.uploadID, tc.partNumber)
@@ -114,24 +114,25 @@ func TestCoreGetPartWithoutServerSupport(t *testing.T) {
 	}
 }
 
-func TestCoreGetPartFollowsMaxPartsCount(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("X-Amz-Multipart-Upload-Status", "IN_PROGRESS")
-		w.Write([]byte("x"))
+func TestCoreGetPartLeavesUpperBoundToServer(t *testing.T) {
+	var gotQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte("<Error><Code>InvalidArgument</Code><Message>Part number must be an integer between 1 and 10000, inclusive</Message></Error>"))
 	}))
 	defer srv.Close()
 
-	clnt, err := New(srv.Listener.Addr().String(), &Options{Region: "us-east-1", UploadLimits: &UploadLimits{MaxPartsCount: 20000}})
+	clnt, err := New(srv.Listener.Addr().String(), &Options{Region: "us-east-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := Core{Client: clnt}
-	r, _, err := c.GetPart(context.Background(), "bucket", "object", "upload-1", 15000, GetPartOptions{})
-	if err != nil {
-		t.Fatalf("GetPart of part 15000 with MaxPartsCount 20000: %v", err)
+	_, _, err = Core{Client: clnt}.GetPart(context.Background(), "bucket", "object", "upload-1", 10001, GetPartOptions{})
+	if got := ToErrorResponse(err).Code; got != "InvalidArgument" {
+		t.Fatalf("GetPart of part 10001: %v, want the server's InvalidArgument", err)
 	}
-	r.Close()
-	if _, _, err := c.GetPart(context.Background(), "bucket", "object", "upload-1", 20001, GetPartOptions{}); err == nil {
-		t.Fatal("GetPart of part 20001 with MaxPartsCount 20000 succeeded, want an error")
+	if want := "part=&partNumber=10001&uploadId=upload-1"; gotQuery != want {
+		t.Fatalf("query %q, want %q", gotQuery, want)
 	}
 }
