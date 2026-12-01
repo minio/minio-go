@@ -193,6 +193,45 @@ func TestDestOptions(t *testing.T) {
 	}
 }
 
+func TestDestOptionsSourceMTime(t *testing.T) {
+	r := make(http.Header)
+	CopyDestOptions{Bucket: "bucket", Object: "object"}.Marshal(r)
+	if v := r.Get(minIOBucketSourceMTime); v != "" {
+		t.Errorf("expected no %s header without SourceMTime, got %q", minIOBucketSourceMTime, v)
+	}
+
+	mtime := time.Date(2026, 12, 1, 15, 24, 43, 386345287, time.UTC)
+	r = make(http.Header)
+	CopyDestOptions{Bucket: "bucket", Object: "object", SourceMTime: mtime}.Marshal(r)
+	if v, want := r.Get(minIOBucketSourceMTime), "2026-12-01T15:24:43.386345287Z"; v != want {
+		t.Errorf("expected %s header %q, got %q", minIOBucketSourceMTime, want, v)
+	}
+}
+
+func TestComposeObjectSourceMTime(t *testing.T) {
+	s := &composeTestServer{srcSize: 2 * defaultMinPartSize}
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+
+	clnt, err := New(srv.Listener.Addr().String(), &Options{Region: "us-east-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mtime := time.Date(2026, 12, 1, 15, 24, 43, 386345287, time.UTC)
+	dst := CopyDestOptions{Bucket: "bucket", Object: "dst", PartSize: defaultMinPartSize, SourceMTime: mtime}
+	if _, err = clnt.ComposeObject(context.Background(), dst, CopySrcOptions{Bucket: "bucket", Object: "src"}); err != nil {
+		t.Fatal(err)
+	}
+
+	want := mtime.Format(time.RFC3339Nano)
+	if s.initiateMTime != want {
+		t.Errorf("expected %s %q on initiate, got %q", minIOBucketSourceMTime, want, s.initiateMTime)
+	}
+	if s.completeMTime != want {
+		t.Errorf("expected %s %q on complete, got %q", minIOBucketSourceMTime, want, s.completeMTime)
+	}
+}
+
 type composeTestServer struct {
 	srcSize  int64
 	failPart int
@@ -201,6 +240,8 @@ type composeTestServer struct {
 	copied    int
 	completed []int
 	aborted   bool
+
+	initiateMTime, completeMTime string
 
 	inflight, maxInflight atomic.Int32
 }
@@ -213,6 +254,7 @@ func (s *composeTestServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", `"src"`)
 		w.Header().Set("Last-Modified", "Wed, 21 Oct 2015 07:28:00 GMT")
 	case r.Method == http.MethodPost && q.Has("uploads"):
+		s.initiateMTime = r.Header.Get(minIOBucketSourceMTime)
 		w.Write([]byte(`<InitiateMultipartUploadResult><UploadId>upload-1</UploadId></InitiateMultipartUploadResult>`))
 	case r.Method == http.MethodPut && q.Has("partNumber"):
 		n := s.inflight.Add(1)
@@ -240,6 +282,7 @@ func (s *composeTestServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.mu.Lock()
+		s.completeMTime = r.Header.Get(minIOBucketSourceMTime)
 		for _, p := range body.Parts {
 			s.completed = append(s.completed, p.PartNumber)
 		}
