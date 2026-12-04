@@ -928,7 +928,7 @@ func (q ReplQueueStats) qStatSummary() InQueueMetric {
 		m.Avg.Add(v.QStats.Avg)
 		m.Curr.Add(v.QStats.Curr)
 		if m.Max.Count < v.QStats.Max.Count {
-			m.Max.Add(v.QStats.Max)
+			m.Max = v.QStats.Max
 		}
 	}
 	return m
@@ -941,7 +941,7 @@ func (q ReplQueueStats) inProgressSummary() InProgressMetric {
 		m.Avg.Add(v.InProgressStats.Avg)
 		m.Curr.Add(v.InProgressStats.Curr)
 		if m.Max.Count < v.InProgressStats.Max.Count {
-			m.Max.Add(v.InProgressStats.Max)
+			m.Max = v.InProgressStats.Max
 		}
 	}
 	return m
