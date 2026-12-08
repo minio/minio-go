@@ -3658,6 +3658,52 @@ func testGetPart() {
 		return
 	}
 
+	versionedBucket := randString(60, rand.NewSource(time.Now().UnixNano()), "minio-go-test-versioned-")
+	args["bucketName"] = versionedBucket
+	if err = c.MakeBucket(ctx, versionedBucket, minio.MakeBucketOptions{Region: "us-east-1"}); err != nil {
+		logError(testName, function, args, startTime, "", "Make bucket failed", err)
+		return
+	}
+	defer cleanupVersionedBucket(versionedBucket, client)
+	if err = client.EnableVersioning(ctx, versionedBucket); err != nil {
+		logError(testName, function, args, startTime, "", "Unable to enable versioning", err)
+		return
+	}
+	vUploadID, err := c.NewMultipartUpload(ctx, versionedBucket, objectName, minio.PutObjectOptions{})
+	if err != nil {
+		logError(testName, function, args, startTime, "", "NewMultipartUpload failed", err)
+		return
+	}
+	vp, err := c.PutObjectPart(ctx, versionedBucket, objectName, vUploadID, 1, bytes.NewReader(part2), int64(len(part2)), minio.PutObjectPartOptions{})
+	if err != nil {
+		logError(testName, function, args, startTime, "", "PutObjectPart failed", err)
+		return
+	}
+	vui, err := c.CompleteMultipartUpload(ctx, versionedBucket, objectName, vUploadID, []minio.CompletePart{{PartNumber: vp.PartNumber, ETag: vp.ETag}}, minio.PutObjectOptions{})
+	if err != nil {
+		logError(testName, function, args, startTime, "", "CompleteMultipartUpload failed", err)
+		return
+	}
+	if vui.VersionID == "" {
+		logError(testName, function, args, startTime, "", "CompleteMultipartUpload in a versioned bucket returned no version ID", nil)
+		return
+	}
+	if _, err := c.PutObject(ctx, versionedBucket, objectName, bytes.NewReader(part1[:10]), 10, "", "", minio.PutObjectOptions{}); err != nil {
+		logError(testName, function, args, startTime, "", "PutObject failed", err)
+		return
+	}
+	r, info, _, err := c.GetPart(ctx, versionedBucket, objectName, vUploadID, 1, minio.GetPartOptions{})
+	if err != nil {
+		logError(testName, function, args, startTime, "", "GetPart of an overwritten version failed", err)
+		return
+	}
+	got, err = io.ReadAll(r)
+	r.Close()
+	if err != nil || !bytes.Equal(got, part2) || info.UploadStatus != minio.MultipartUploadCompleted || info.VersionID != vui.VersionID {
+		logError(testName, function, args, startTime, "", "GetPart of an overwritten version returned the wrong part", fmt.Errorf("status %q version %q, want %q, %d bytes: %v", info.UploadStatus, info.VersionID, vui.VersionID, len(got), err))
+		return
+	}
+
 	logSuccess(testName, function, args, startTime)
 }
 
