@@ -145,3 +145,48 @@ func TestCoreGetPartLeavesUpperBoundToServer(t *testing.T) {
 		t.Fatalf("query %q, want %q", gotQuery, want)
 	}
 }
+
+func TestCoreGetPartLastRangeWins(t *testing.T) {
+	var gotRange string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotRange = r.Header.Get("Range")
+		w.Header().Set("X-Amz-Multipart-Upload-Status", "IN_PROGRESS")
+		w.WriteHeader(http.StatusPartialContent)
+	}))
+	defer srv.Close()
+
+	clnt, err := New(srv.Listener.Addr().String(), &Options{Region: "us-east-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		set  func(*GetPartOptions) error
+		want string
+	}{
+		{"SetRange then Set", func(o *GetPartOptions) error {
+			if err := o.SetRange(0, 9); err != nil {
+				return err
+			}
+			o.Set("Range", "bytes=10-19")
+			return nil
+		}, "bytes=10-19"},
+		{"Set then SetRange", func(o *GetPartOptions) error {
+			o.Set("Range", "bytes=10-19")
+			return o.SetRange(0, 9)
+		}, "bytes=0-9"},
+	} {
+		var opts GetPartOptions
+		if err := tc.set(&opts); err != nil {
+			t.Fatal(err)
+		}
+		r, _, _, err := Core{Client: clnt}.GetPart(context.Background(), "bucket", "object", "upload-1", 1, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Close()
+		if gotRange != tc.want {
+			t.Errorf("%s: sent Range %q, want %q", tc.name, gotRange, tc.want)
+		}
+	}
+}

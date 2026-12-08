@@ -43,8 +43,7 @@ type GetPartOptions struct {
 	// and AWS S3 returns none for a completed FULL_OBJECT upload.
 	Checksum bool
 
-	rangeHeader string
-	headers     map[string]string
+	headers map[string]string
 }
 
 // Set adds a request header, such as x-amz-request-payer or
@@ -63,7 +62,7 @@ func (o *GetPartOptions) SetRange(start, end int64) error {
 	if err := g.SetRange(start, end); err != nil {
 		return err
 	}
-	o.rangeHeader = g.Header().Get("Range")
+	o.Set("Range", g.Header().Get("Range"))
 	return nil
 }
 
@@ -126,9 +125,6 @@ func (c Core) GetPart(ctx context.Context, bucketName, objectName, uploadID stri
 	headers := make(http.Header)
 	for k, v := range opts.headers {
 		headers.Set(k, v)
-	}
-	if opts.rangeHeader != "" {
-		headers.Set("Range", opts.rangeHeader)
 	}
 	if opts.Checksum {
 		headers.Set("x-amz-checksum-mode", "ENABLED")
