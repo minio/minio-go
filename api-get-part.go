@@ -70,7 +70,8 @@ func (o *GetPartOptions) SetRange(start, end int64) error {
 type GetPartInfo struct {
 	// ETag is the part's entity tag.
 	ETag string
-	// Size is the number of bytes in the response body.
+	// Size is the number of bytes in the response body, or -1 when the
+	// response has no Content-Length.
 	Size int64
 	// ContentRange is set when a range of the part was requested.
 	ContentRange string
