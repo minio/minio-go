@@ -3593,7 +3593,7 @@ func testGetPart() {
 	}
 
 	got, info, err := getPart(uploadID, 1, minio.GetPartOptions{})
-	if minio.ToErrorResponse(err).Code == "NotImplemented" {
+	if code := minio.ToErrorResponse(err).Code; code == "NotImplemented" || code == "MethodNotAllowed" {
 		logIgnored(testName, function, args, startTime, "Server does not support GetPart")
 		return
 	}
