@@ -389,9 +389,13 @@ func TestReplQueueStatsPeak(t *testing.T) {
 			InProgressStats: InProgressMetric{Max: peak},
 		}
 	}
+	// Same count as large, fewer bytes: the larger bytes wins the tie.
+	tie := QStat{Count: 5, Bytes: 400}
 	for _, nodes := range [][]ReplQNodeStats{
 		{node(small), node(large)},
 		{node(large), node(small)},
+		{node(tie), node(large)},
+		{node(large), node(tie)},
 	} {
 		stats := ReplQueueStats{Nodes: nodes}.QStats()
 		if stats.QStats.Max != large {

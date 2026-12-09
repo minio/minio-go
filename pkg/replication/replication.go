@@ -819,6 +819,12 @@ type QStat struct {
 	Bytes float64 `json:"bytes"`
 }
 
+// exceeds reports whether q is a larger peak than o: a higher count, or the
+// same count with more bytes.
+func (q QStat) exceeds(o QStat) bool {
+	return q.Count > o.Count || (q.Count == o.Count && q.Bytes > o.Bytes)
+}
+
 // Add 2 QStat entries
 func (q *QStat) Add(q1 QStat) {
 	q.Count += q1.Count
@@ -927,7 +933,7 @@ func (q ReplQueueStats) qStatSummary() InQueueMetric {
 	for _, v := range q.Nodes {
 		m.Avg.Add(v.QStats.Avg)
 		m.Curr.Add(v.QStats.Curr)
-		if m.Max.Count < v.QStats.Max.Count {
+		if v.QStats.Max.exceeds(m.Max) {
 			m.Max = v.QStats.Max
 		}
 	}
@@ -940,7 +946,7 @@ func (q ReplQueueStats) inProgressSummary() InProgressMetric {
 	for _, v := range q.Nodes {
 		m.Avg.Add(v.InProgressStats.Avg)
 		m.Curr.Add(v.InProgressStats.Curr)
-		if m.Max.Count < v.InProgressStats.Max.Count {
+		if v.InProgressStats.Max.exceeds(m.Max) {
 			m.Max = v.InProgressStats.Max
 		}
 	}
