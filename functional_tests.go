@@ -3694,7 +3694,7 @@ func testGetPart() {
 	}
 	r, info, _, err := c.GetPart(ctx, versionedBucket, objectName, vUploadID, 1, minio.GetPartOptions{})
 	if err != nil {
-		logError(testName, function, args, startTime, "", "GetPart of an overwritten version failed", err)
+		logError(testName, function, args, startTime, "", "GetPart of an overwritten version failed", fmt.Errorf("got %v", err))
 		return
 	}
 	got, err = io.ReadAll(r)
