@@ -3626,7 +3626,7 @@ func testGetPart() {
 	}
 
 	if _, _, err := getPart(uploadID, 3, minio.GetPartOptions{}); minio.ToErrorResponse(err).Code != "NoSuchPart" {
-		logError(testName, function, args, startTime, "", "GetPart of a missing part should fail with NoSuchPart", err)
+		logError(testName, function, args, startTime, "", "GetPart of a missing part should fail with NoSuchPart", fmt.Errorf("got %v", err))
 		return
 	}
 
@@ -3646,7 +3646,7 @@ func testGetPart() {
 	}
 
 	if _, _, err := getPart(uploadID+"x", 1, minio.GetPartOptions{}); minio.ToErrorResponse(err).Code != "NoSuchUpload" {
-		logError(testName, function, args, startTime, "", "GetPart of an unknown upload ID should fail with NoSuchUpload", err)
+		logError(testName, function, args, startTime, "", "GetPart of an unknown upload ID should fail with NoSuchUpload", fmt.Errorf("got %v", err))
 		return
 	}
 	if _, err := c.PutObject(ctx, bucketName, objectName, bytes.NewReader(part2), int64(len(part2)), "", "", minio.PutObjectOptions{}); err != nil {
@@ -3654,7 +3654,7 @@ func testGetPart() {
 		return
 	}
 	if _, _, err := getPart(uploadID, 2, minio.GetPartOptions{}); minio.ToErrorResponse(err).Code != "NoSuchUpload" {
-		logError(testName, function, args, startTime, "", "GetPart of an overwritten upload should fail with NoSuchUpload", err)
+		logError(testName, function, args, startTime, "", "GetPart of an overwritten upload should fail with NoSuchUpload", fmt.Errorf("got %v", err))
 		return
 	}
 
