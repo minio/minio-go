@@ -43,6 +43,9 @@ jobs:
           ENABLE_HTTPS: 1
           MINIO_KMS_SECRET_KEY: my-minio-key:OSMM+vkKUTCvQs9YL/CVMIMt43HFhkUpqJxTmGl6rYw=
           MINIO_CI_CD: true
+          # The functional tests exercise Signature V2, which newer servers
+          # turn off by default.
+          MINIO_API_SIGNATURE_V2: "on"
           MINT_NO_FULL_OBJECT: true
           # Free-tier AIStor license so the server allows writes (without a
           # license the server boots read-only). This is a public FREE-plan
