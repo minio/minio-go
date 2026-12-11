@@ -377,3 +377,32 @@ func TestReplQueueStatsTargetXferStats(t *testing.T) {
 		t.Errorf("cluster: expected %+v, got %+v", want, got)
 	}
 }
+
+// The cluster peak of the queued and in-progress stats is the largest node
+// peak, whatever the order of the nodes.
+func TestReplQueueStatsPeak(t *testing.T) {
+	small := QStat{Count: 3, Bytes: 300}
+	large := QStat{Count: 5, Bytes: 500}
+	node := func(peak QStat) ReplQNodeStats {
+		return ReplQNodeStats{
+			QStats:          InQueueMetric{Max: peak},
+			InProgressStats: InProgressMetric{Max: peak},
+		}
+	}
+	// Same count as large, fewer bytes: the larger bytes wins the tie.
+	tie := QStat{Count: 5, Bytes: 400}
+	for _, nodes := range [][]ReplQNodeStats{
+		{node(small), node(large)},
+		{node(large), node(small)},
+		{node(tie), node(large)},
+		{node(large), node(tie)},
+	} {
+		stats := ReplQueueStats{Nodes: nodes}.QStats()
+		if stats.QStats.Max != large {
+			t.Errorf("queue peak: got %+v, want %+v", stats.QStats.Max, large)
+		}
+		if stats.InProgressStats.Max != large {
+			t.Errorf("in-progress peak: got %+v, want %+v", stats.InProgressStats.Max, large)
+		}
+	}
+}
