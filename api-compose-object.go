@@ -72,8 +72,14 @@ type CopyDestOptions struct {
 	LegalHold LegalHoldStatus
 
 	// Object Retention related fields
-	Mode               RetentionMode
-	RetainUntilDate    time.Time
+	Mode            RetentionMode
+	RetainUntilDate time.Time
+
+	// Expires, ContentType, ContentEncoding, ContentDisposition,
+	// ContentLanguage and CacheControl are the destination's standard
+	// headers. Set ReplaceMetadata with them: a single server-side copy
+	// without it uses the metadata directive COPY, under which the server
+	// keeps the source's values and ignores these.
 	Expires            time.Time
 	ContentType        string
 	ContentEncoding    string
@@ -82,10 +88,8 @@ type CopyDestOptions struct {
 	CacheControl       string
 
 	// StorageClass is the tier the destination object is written to, and
-	// WebsiteRedirectLocation where a request for it is sent instead. Without
-	// fields of their own a copy had no way to name either but `UserMetadata`,
-	// where the key is a header this API sends rather than metadata the
-	// object keeps.
+	// WebsiteRedirectLocation where a request for it is sent instead. Both
+	// apply whether or not ReplaceMetadata is set.
 	StorageClass            string
 	WebsiteRedirectLocation string
 
