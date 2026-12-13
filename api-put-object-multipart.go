@@ -381,16 +381,19 @@ func (c *Client) uploadPart(ctx context.Context, p uploadPartParams) (ObjectPart
 // completeUploadOpts returns the options to send on CompleteMultipartUpload.
 // Everything that applies to the upload as a whole was already sent with
 // NewMultipartUpload or with the individual parts, so most of the caller's
-// options are deliberately dropped here. Three things must survive: the SSE-C
+// options are deliberately dropped here. Four things must survive: the SSE-C
 // key, which has to be repeated on every request touching the object, the
-// auto-checksum, which is computed from the completed parts, and opts.Internal,
+// auto-checksum, which is computed from the completed parts, opts.Internal,
 // because MinIO reads x-minio-source-mtime and
-// x-minio-source-replication-request from this request and nowhere else.
+// x-minio-source-replication-request from this request and nowhere else, and
+// the If-Match/If-None-Match preconditions, which S3 and MinIO evaluate when
+// the upload completes.
 func completeUploadOpts(opts PutObjectOptions) PutObjectOptions {
 	return PutObjectOptions{
 		ServerSideEncryption: opts.ServerSideEncryption,
 		AutoChecksum:         opts.AutoChecksum,
 		Internal:             opts.Internal,
+		customHeaders:        opts.customHeaders,
 	}
 }
 
