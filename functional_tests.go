@@ -77,6 +77,9 @@ const (
 	// TODO: remove when server supports the 2026 checksum types on latest release.
 	// Linux is fetched from edge, so supports new types.
 	ignore2026Checksums = runtime.GOOS != "linux"
+
+	// TODO: enable when an AIStor release stores and returns annotation checksums.
+	testAnnotationChecksums = false
 )
 
 func ignore2026ChecksumError(cs minio.ChecksumType, err error) bool {
@@ -2013,7 +2016,7 @@ func testObjectAnnotations() {
 	annPayload := []byte(`{"label":"cat","score":0.98}`)
 	args["annotationName"] = annName
 
-	_, err = c.PutObjectAnnotation(context.Background(), bucketName, objectName, annName, bytes.NewReader(annPayload), minio.PutObjectAnnotationOptions{})
+	_, err = c.PutObjectAnnotation(context.Background(), bucketName, objectName, annName, annPayload, minio.PutObjectAnnotationOptions{})
 	if err != nil {
 		if isErrNotImplemented(err) {
 			logIgnored(testName, function, args, startTime, "PutObjectAnnotation")
@@ -2035,15 +2038,9 @@ func testObjectAnnotations() {
 		return
 	}
 
-	annReader, err := c.GetObjectAnnotation(context.Background(), bucketName, objectName, annName, minio.GetObjectAnnotationOptions{})
+	got, err := c.GetObjectAnnotation(context.Background(), bucketName, objectName, annName, minio.GetObjectAnnotationOptions{})
 	if err != nil {
 		logError(testName, function, args, startTime, "", "GetObjectAnnotation failed", err)
-		return
-	}
-	got, err := io.ReadAll(annReader)
-	annReader.Close()
-	if err != nil {
-		logError(testName, function, args, startTime, "", "GetObjectAnnotation read failed", err)
 		return
 	}
 	if !bytes.Equal(got, annPayload) {
@@ -2073,6 +2070,95 @@ func testObjectAnnotations() {
 	}
 	if len(anns) != 0 {
 		logError(testName, function, args, startTime, "", "annotation not removed", fmt.Errorf("remaining %d", len(anns)))
+		return
+	}
+
+	logSuccess(testName, function, args, startTime)
+}
+
+// Tests that object annotations keep the checksum a client sends, XXH3 unless
+// it names another, that listings report its algorithm and take a prefix, and
+// that reads, which verify the payload against the stored checksum, succeed.
+func testObjectAnnotationChecksums() {
+	startTime := time.Now()
+	testName := getFuncName()
+	function := "PutObjectAnnotation(Checksum)"
+	args := map[string]interface{}{}
+
+	c, err := NewClient(ClientConfig{})
+	if err != nil {
+		logError(testName, function, args, startTime, "", "MinIO client object creation failed", err)
+		return
+	}
+
+	bucketName := randString(60, rand.NewSource(time.Now().UnixNano()), "minio-go-test-")
+	objectName := randString(60, rand.NewSource(time.Now().UnixNano()), "")
+	args["bucketName"] = bucketName
+	args["objectName"] = objectName
+
+	if err = c.MakeBucket(context.Background(), bucketName, minio.MakeBucketOptions{Region: "us-east-1"}); err != nil {
+		logError(testName, function, args, startTime, "", "MakeBucket failed", err)
+		return
+	}
+	defer cleanupBucket(bucketName, c)
+
+	const parentContent = "annotation-parent-content"
+	if _, err = c.PutObject(context.Background(), bucketName, objectName, strings.NewReader(parentContent), int64(len(parentContent)), minio.PutObjectOptions{}); err != nil {
+		logError(testName, function, args, startTime, "", "PutObject (parent) failed", err)
+		return
+	}
+
+	// In name order, as listings return them.
+	anns := []struct {
+		name     string
+		payload  []byte
+		checksum minio.ChecksumType
+		want     string
+	}{
+		{"model.labels.json", []byte(`{"label":"cat","score":0.98}`), minio.ChecksumNone, "XXHASH3"},
+		{"model.notes", []byte(`{"notes":"reviewed"}`), minio.ChecksumSHA256, "SHA256"},
+	}
+	for _, a := range anns {
+		_, err = c.PutObjectAnnotation(context.Background(), bucketName, objectName, a.name, a.payload, minio.PutObjectAnnotationOptions{Checksum: a.checksum})
+		if err != nil {
+			if isErrNotImplemented(err) {
+				logIgnored(testName, function, args, startTime, "PutObjectAnnotation")
+				return
+			}
+			logError(testName, function, args, startTime, "", "PutObjectAnnotation failed", fmt.Errorf("%s: %w", a.name, err))
+			return
+		}
+	}
+	for _, a := range anns {
+		got, err := c.GetObjectAnnotation(context.Background(), bucketName, objectName, a.name, minio.GetObjectAnnotationOptions{})
+		if err != nil || !bytes.Equal(got, a.payload) {
+			logError(testName, function, args, startTime, "", "GetObjectAnnotation read failed", fmt.Errorf("%s: %q, %w", a.name, got, err))
+			return
+		}
+	}
+
+	listed, err := c.ListObjectAnnotations(context.Background(), bucketName, objectName, minio.ListObjectAnnotationsOptions{})
+	if err != nil {
+		logError(testName, function, args, startTime, "", "ListObjectAnnotations failed", err)
+		return
+	}
+	if len(listed) != len(anns) {
+		logError(testName, function, args, startTime, "", "ListObjectAnnotations unexpected result", fmt.Errorf("got %+v", listed))
+		return
+	}
+	for i, a := range anns {
+		if listed[i].Name != a.name || listed[i].ChecksumAlgorithm != a.want {
+			logError(testName, function, args, startTime, "", "ListObjectAnnotations unexpected checksum", fmt.Errorf("got %+v, want %s with %s", listed[i], a.name, a.want))
+			return
+		}
+	}
+	listed, err = c.ListObjectAnnotations(context.Background(), bucketName, objectName, minio.ListObjectAnnotationsOptions{Prefix: "model.n"})
+	if err != nil {
+		logError(testName, function, args, startTime, "", "ListObjectAnnotations with a prefix failed", err)
+		return
+	}
+	if len(listed) != 1 || listed[0].Name != anns[1].name || listed[0].ChecksumAlgorithm != anns[1].want {
+		logError(testName, function, args, startTime, "", "ListObjectAnnotations with a prefix unexpected result", fmt.Errorf("got %+v", listed))
 		return
 	}
 
@@ -3439,6 +3525,188 @@ func testPutObjectWithAutomaticChecksums() {
 	logSuccess(testName, function, args, startTime)
 }
 
+func testGetPart() {
+	startTime := time.Now()
+	testName := getFuncName()
+	function := "GetPart(ctx, bucketName, objectName, uploadID, partNumber, opts)"
+	args := map[string]interface{}{
+		"bucketName": "",
+		"objectName": "",
+	}
+
+	if !isFullMode() {
+		logIgnored(testName, function, args, startTime, "Skipping functional tests for short/quick runs")
+		return
+	}
+
+	client, err := NewClient(ClientConfig{})
+	if err != nil {
+		logError(testName, function, args, startTime, "", "MinIO client object creation failed", err)
+		return
+	}
+	c := minio.Core{Client: client}
+
+	bucketName := randString(60, rand.NewSource(time.Now().UnixNano()), "minio-go-test-")
+	args["bucketName"] = bucketName
+	objectName := randString(60, rand.NewSource(time.Now().UnixNano()), "")
+	args["objectName"] = objectName
+	if err = c.MakeBucket(context.Background(), bucketName, minio.MakeBucketOptions{Region: "us-east-1"}); err != nil {
+		logError(testName, function, args, startTime, "", "Make bucket failed", err)
+		return
+	}
+	defer cleanupBucket(bucketName, client)
+
+	ctx := context.Background()
+	uploadID, err := c.NewMultipartUpload(ctx, bucketName, objectName, minio.PutObjectOptions{
+		UserMetadata: map[string]string{"X-Amz-Checksum-Algorithm": "CRC32C"},
+	})
+	if err != nil {
+		logError(testName, function, args, startTime, "", "NewMultipartUpload failed", err)
+		return
+	}
+	crc32c := func(b []byte) string {
+		sum := crc32.Checksum(b, crc32.MakeTable(crc32.Castagnoli))
+		return base64.StdEncoding.EncodeToString([]byte{byte(sum >> 24), byte(sum >> 16), byte(sum >> 8), byte(sum)})
+	}
+	part1 := bytes.Repeat([]byte("a"), 5*humanize.MiByte)
+	part2 := []byte("the last part")
+	var completed []minio.CompletePart
+	for i, data := range [][]byte{part1, part2} {
+		p, err := c.PutObjectPart(ctx, bucketName, objectName, uploadID, i+1, bytes.NewReader(data), int64(len(data)), minio.PutObjectPartOptions{
+			CustomHeader: http.Header{"X-Amz-Checksum-Crc32c": {crc32c(data)}},
+		})
+		if err != nil {
+			logError(testName, function, args, startTime, "", "PutObjectPart failed", err)
+			return
+		}
+		completed = append(completed, minio.CompletePart{PartNumber: p.PartNumber, ETag: p.ETag, ChecksumCRC32C: p.ChecksumCRC32C})
+	}
+
+	getPart := func(id string, partNumber int, opts minio.GetPartOptions) ([]byte, minio.GetPartInfo, error) {
+		r, info, _, err := c.GetPart(ctx, bucketName, objectName, id, partNumber, opts)
+		if err != nil {
+			return nil, info, err
+		}
+		defer r.Close()
+		b, err := io.ReadAll(r)
+		return b, info, err
+	}
+
+	got, info, err := getPart(uploadID, 1, minio.GetPartOptions{})
+	if code := minio.ToErrorResponse(err).Code; code == "NotImplemented" || code == "MethodNotAllowed" {
+		logIgnored(testName, function, args, startTime, "Server does not support GetPart")
+		return
+	}
+	if err != nil {
+		logError(testName, function, args, startTime, "", "GetPart in progress failed", err)
+		return
+	}
+	if info.UploadStatus != minio.MultipartUploadInProgress || !bytes.Equal(got, part1) || info.ETag != completed[0].ETag {
+		logError(testName, function, args, startTime, "", "GetPart in progress returned the wrong part", fmt.Errorf("status %q, %d bytes, ETag %q", info.UploadStatus, len(got), info.ETag))
+		return
+	}
+	if info.ChecksumCRC32C != "" {
+		logError(testName, function, args, startTime, "", "GetPart returned a checksum without x-amz-checksum-mode", fmt.Errorf("CRC32C %q", info.ChecksumCRC32C))
+		return
+	}
+	if _, info, err = getPart(uploadID, 1, minio.GetPartOptions{Checksum: true}); err != nil || info.ChecksumCRC32C != crc32c(part1) {
+		logError(testName, function, args, startTime, "", "GetPart with Checksum returned the wrong checksum", fmt.Errorf("CRC32C %q, want %q: %v", info.ChecksumCRC32C, crc32c(part1), err))
+		return
+	}
+
+	var opts minio.GetPartOptions
+	if err := opts.SetRange(0, 9); err != nil {
+		logError(testName, function, args, startTime, "", "SetRange failed", err)
+		return
+	}
+	got, info, err = getPart(uploadID, 1, opts)
+	if err != nil || !bytes.Equal(got, part1[:10]) || info.ContentRange != fmt.Sprintf("bytes 0-9/%d", len(part1)) || info.Size != 10 {
+		logError(testName, function, args, startTime, "", "GetPart range returned the wrong bytes", fmt.Errorf("%d bytes, Content-Range %q, Size %d: %v", len(got), info.ContentRange, info.Size, err))
+		return
+	}
+
+	if _, _, err := getPart(uploadID, 3, minio.GetPartOptions{}); minio.ToErrorResponse(err).Code != "NoSuchPart" {
+		logError(testName, function, args, startTime, "", "GetPart of a missing part should fail with NoSuchPart", fmt.Errorf("got %v", err))
+		return
+	}
+
+	ui, err := c.CompleteMultipartUpload(ctx, bucketName, objectName, uploadID, completed, minio.PutObjectOptions{})
+	if err != nil {
+		logError(testName, function, args, startTime, "", "CompleteMultipartUpload failed", err)
+		return
+	}
+	got, info, err = getPart(uploadID, 2, minio.GetPartOptions{})
+	if err != nil || info.UploadStatus != minio.MultipartUploadCompleted || !bytes.Equal(got, part2) {
+		logError(testName, function, args, startTime, "", "GetPart after completion returned the wrong part", fmt.Errorf("status %q, %d bytes: %v", info.UploadStatus, len(got), err))
+		return
+	}
+	if info.ETag != completed[1].ETag || info.VersionID != ui.VersionID {
+		logError(testName, function, args, startTime, "", "GetPart after completion returned the wrong ETag or version", fmt.Errorf("ETag %q version %q, want %q %q", info.ETag, info.VersionID, completed[1].ETag, ui.VersionID))
+		return
+	}
+
+	if _, _, err := getPart(uploadID+"x", 1, minio.GetPartOptions{}); minio.ToErrorResponse(err).Code != "NoSuchUpload" {
+		logError(testName, function, args, startTime, "", "GetPart of an unknown upload ID should fail with NoSuchUpload", fmt.Errorf("got %v", err))
+		return
+	}
+	if _, err := c.PutObject(ctx, bucketName, objectName, bytes.NewReader(part2), int64(len(part2)), "", "", minio.PutObjectOptions{}); err != nil {
+		logError(testName, function, args, startTime, "", "PutObject failed", err)
+		return
+	}
+	if _, _, err := getPart(uploadID, 2, minio.GetPartOptions{}); minio.ToErrorResponse(err).Code != "NoSuchUpload" {
+		logError(testName, function, args, startTime, "", "GetPart of an overwritten upload should fail with NoSuchUpload", fmt.Errorf("got %v", err))
+		return
+	}
+
+	versionedBucket := randString(60, rand.NewSource(time.Now().UnixNano()), "minio-go-test-versioned-")
+	args["bucketName"] = versionedBucket
+	if err = c.MakeBucket(ctx, versionedBucket, minio.MakeBucketOptions{Region: "us-east-1"}); err != nil {
+		logError(testName, function, args, startTime, "", "Make bucket failed", err)
+		return
+	}
+	defer cleanupVersionedBucket(versionedBucket, client)
+	if err = client.EnableVersioning(ctx, versionedBucket); err != nil {
+		logError(testName, function, args, startTime, "", "Unable to enable versioning", err)
+		return
+	}
+	vUploadID, err := c.NewMultipartUpload(ctx, versionedBucket, objectName, minio.PutObjectOptions{})
+	if err != nil {
+		logError(testName, function, args, startTime, "", "NewMultipartUpload failed", err)
+		return
+	}
+	vp, err := c.PutObjectPart(ctx, versionedBucket, objectName, vUploadID, 1, bytes.NewReader(part2), int64(len(part2)), minio.PutObjectPartOptions{})
+	if err != nil {
+		logError(testName, function, args, startTime, "", "PutObjectPart failed", err)
+		return
+	}
+	vui, err := c.CompleteMultipartUpload(ctx, versionedBucket, objectName, vUploadID, []minio.CompletePart{{PartNumber: vp.PartNumber, ETag: vp.ETag}}, minio.PutObjectOptions{})
+	if err != nil {
+		logError(testName, function, args, startTime, "", "CompleteMultipartUpload failed", err)
+		return
+	}
+	if vui.VersionID == "" {
+		logError(testName, function, args, startTime, "", "CompleteMultipartUpload in a versioned bucket returned no version ID", nil)
+		return
+	}
+	if _, err := c.PutObject(ctx, versionedBucket, objectName, bytes.NewReader(part1[:10]), 10, "", "", minio.PutObjectOptions{}); err != nil {
+		logError(testName, function, args, startTime, "", "PutObject failed", err)
+		return
+	}
+	r, info, _, err := c.GetPart(ctx, versionedBucket, objectName, vUploadID, 1, minio.GetPartOptions{})
+	if err != nil {
+		logError(testName, function, args, startTime, "", "GetPart of an overwritten version failed", fmt.Errorf("got %v", err))
+		return
+	}
+	got, err = io.ReadAll(r)
+	r.Close()
+	if err != nil || !bytes.Equal(got, part2) || info.UploadStatus != minio.MultipartUploadCompleted || info.VersionID != vui.VersionID {
+		logError(testName, function, args, startTime, "", "GetPart of an overwritten version returned the wrong part", fmt.Errorf("status %q version %q, want %q, %d bytes: %v", info.UploadStatus, info.VersionID, vui.VersionID, len(got), err))
+		return
+	}
+
+	logSuccess(testName, function, args, startTime)
+}
+
 func testGetObjectAttributes() {
 	startTime := time.Now()
 	testName := getFuncName()
@@ -4261,6 +4529,80 @@ func testPutObjectPreconditionOnNonExistent() {
 	errResp = minio.ToErrorResponse(err)
 	if errResp.Code != "NoSuchKey" {
 		logError(testName, function, args, startTime, "", fmt.Sprintf("Expected NoSuchKey error (AWS standard for non-existent objects) for multipart, got %s", errResp.Code), err)
+		return
+	}
+
+	logSuccess(testName, function, args, startTime)
+}
+
+// Test RemoveObject with an ETag condition, which a server that takes it
+// answers 412 to rather than removing an object written since it was read.
+func testRemoveObjectPrecondition() {
+	startTime := time.Now()
+	testName := getFuncName()
+	function := "RemoveObject(bucketName, objectName, opts) with preconditions"
+	args := map[string]interface{}{
+		"bucketName": "",
+		"objectName": "",
+		"opts":       "minio.RemoveObjectOptions{SetMatchETag}",
+	}
+
+	c, err := NewClient(ClientConfig{})
+	if err != nil {
+		logError(testName, function, args, startTime, "", "MinIO client object creation failed", err)
+		return
+	}
+
+	bucketName := randString(60, rand.NewSource(time.Now().UnixNano()), "minio-go-test-")
+	args["bucketName"] = bucketName
+
+	err = c.MakeBucket(context.Background(), bucketName, minio.MakeBucketOptions{Region: "us-east-1"})
+	if err != nil {
+		logError(testName, function, args, startTime, "", "MakeBucket failed", err)
+		return
+	}
+
+	defer cleanupBucket(bucketName, c)
+
+	objectName := randString(60, rand.NewSource(time.Now().UnixNano()), "test-object-")
+	args["objectName"] = objectName
+
+	body := []byte("the object the caller read")
+	info, err := c.PutObject(context.Background(), bucketName, objectName,
+		bytes.NewReader(body), int64(len(body)), minio.PutObjectOptions{})
+	if err != nil {
+		logError(testName, function, args, startTime, "", "PutObject failed", err)
+		return
+	}
+
+	// An ETag no object under this name has: the removal must be refused and
+	// the object must still be there afterwards.
+	wrong := minio.RemoveObjectOptions{}
+	wrong.SetMatchETag("00000000000000000000000000000000")
+	err = c.RemoveObject(context.Background(), bucketName, objectName, wrong)
+	if err == nil {
+		logError(testName, function, args, startTime, "", "RemoveObject with a mismatching ETag should have failed", nil)
+		return
+	}
+	if code := minio.ToErrorResponse(err).Code; code != "PreconditionFailed" {
+		logError(testName, function, args, startTime, "", fmt.Sprintf("Expected PreconditionFailed, got %s", code), err)
+		return
+	}
+	if _, err = c.StatObject(context.Background(), bucketName, objectName, minio.StatObjectOptions{}); err != nil {
+		logError(testName, function, args, startTime, "", "the object was removed by a condition that did not hold", err)
+		return
+	}
+
+	// The ETag the object does have: the removal is made.
+	right := minio.RemoveObjectOptions{}
+	right.SetMatchETag(info.ETag)
+	if err = c.RemoveObject(context.Background(), bucketName, objectName, right); err != nil {
+		logError(testName, function, args, startTime, "", "RemoveObject with the object's own ETag failed", err)
+		return
+	}
+	_, err = c.StatObject(context.Background(), bucketName, objectName, minio.StatObjectOptions{})
+	if minio.ToErrorResponse(err).Code != "NoSuchKey" {
+		logError(testName, function, args, startTime, "", "the object is still there after a removal that reported success", err)
 		return
 	}
 
@@ -15812,6 +16154,7 @@ func main() {
 		testCors()
 		testListMultipartUpload()
 		testGetObjectAttributes()
+		testGetPart()
 		testGetObjectAttributesErrorCases()
 		testMakeBucketErrorV2()
 		testGetObjectClosedTwiceV2()
@@ -15842,6 +16185,7 @@ func main() {
 		testPutObjectReadAt()
 		testPutObjectStreaming()
 		testPutObjectPreconditionOnNonExistent()
+		testRemoveObjectPrecondition()
 		testGetObjectSeekEnd()
 		testGetObjectClosedTwice()
 		testGetObjectS3Zip()
@@ -15889,6 +16233,9 @@ func main() {
 		testRemoveObjectsWithVersioning()
 		testObjectTaggingWithVersioning()
 		testObjectAnnotations()
+		if testAnnotationChecksums {
+			testObjectAnnotationChecksums()
+		}
 		testTrailingChecksums()
 		testPutObjectWithAutomaticChecksums()
 		testGetBucketTagging()
