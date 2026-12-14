@@ -72,14 +72,26 @@ type CopyDestOptions struct {
 	LegalHold LegalHoldStatus
 
 	// Object Retention related fields
-	Mode               RetentionMode
-	RetainUntilDate    time.Time
+	Mode            RetentionMode
+	RetainUntilDate time.Time
+
+	// Expires, ContentType, ContentEncoding, ContentDisposition,
+	// ContentLanguage and CacheControl are the destination's standard
+	// headers. Set ReplaceMetadata with them: a single server-side copy
+	// without it uses the metadata directive COPY, under which the server
+	// keeps the source's values and ignores these.
 	Expires            time.Time
 	ContentType        string
 	ContentEncoding    string
 	ContentDisposition string
 	ContentLanguage    string
 	CacheControl       string
+
+	// StorageClass is the tier the destination object is written to, and
+	// WebsiteRedirectLocation where a request for it is sent instead. Both
+	// apply whether or not ReplaceMetadata is set.
+	StorageClass            string
+	WebsiteRedirectLocation string
 
 	Size int64 // Needs to be specified if progress bar is specified.
 	// Progress of the entire copy operation will be sent here.
@@ -165,6 +177,12 @@ func (opts CopyDestOptions) Marshal(header http.Header) {
 	}
 	if !opts.Expires.IsZero() {
 		header.Set("Expires", opts.Expires.UTC().Format(http.TimeFormat))
+	}
+	if opts.StorageClass != "" {
+		header.Set(amzStorageClass, opts.StorageClass)
+	}
+	if opts.WebsiteRedirectLocation != "" {
+		header.Set(amzWebsiteRedirectLocation, opts.WebsiteRedirectLocation)
 	}
 	if opts.ChecksumType.IsSet() {
 		header.Set(amzChecksumAlgo, opts.ChecksumType.String())
@@ -575,13 +593,23 @@ func (c *Client) ComposeObject(ctx context.Context, dst CopyDestOptions, srcs ..
 		userMeta = meta
 	}
 
+	// The destination's own headers, which only the single-copy path sent:
+	// a compose that split into parts dropped every one of them.
 	uploadID, err := c.newUploadID(ctx, dst.Bucket, dst.Object, PutObjectOptions{
-		ServerSideEncryption: dst.Encryption,
-		UserMetadata:         userMeta,
-		UserTags:             userTags,
-		Mode:                 dst.Mode,
-		RetainUntilDate:      dst.RetainUntilDate,
-		LegalHold:            dst.LegalHold,
+		ServerSideEncryption:    dst.Encryption,
+		UserMetadata:            userMeta,
+		UserTags:                userTags,
+		Mode:                    dst.Mode,
+		RetainUntilDate:         dst.RetainUntilDate,
+		LegalHold:               dst.LegalHold,
+		ContentType:             dst.ContentType,
+		ContentEncoding:         dst.ContentEncoding,
+		ContentDisposition:      dst.ContentDisposition,
+		ContentLanguage:         dst.ContentLanguage,
+		CacheControl:            dst.CacheControl,
+		Expires:                 dst.Expires,
+		StorageClass:            dst.StorageClass,
+		WebsiteRedirectLocation: dst.WebsiteRedirectLocation,
 	})
 	if err != nil {
 		return UploadInfo{}, err
