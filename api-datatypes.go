@@ -199,6 +199,11 @@ type ObjectInfo struct {
 	// stripped; list results with WithMetadata keep the exact values stored
 	// on the object (prefixed keys plus system entries such as content-type).
 	// Only returned by MinIO servers.
+	//
+	// It is not safe to pass back as PutObjectOptions.UserMetadata or
+	// CopyDestOptions.UserMetadata: a stripped key named like a header,
+	// e.g. "Content-Type" from "X-Amz-Meta-Content-Type", is sent as that
+	// header. Use UserMetadataHeaders instead.
 	UserMetadata StringMap `json:"userMetadata,omitempty"`
 
 	// UserMetadataStripped is the user metadata from list results in the
@@ -270,6 +275,28 @@ type ObjectInfo struct {
 
 	// Error
 	Err error `json:"-"`
+}
+
+// UserMetadataHeaders returns the object's x-amz-meta-* user metadata
+// keyed with the "X-Amz-Meta-" prefix kept, so it can be passed back as
+// PutObjectOptions.UserMetadata or CopyDestOptions.UserMetadata and stays
+// user metadata on the destination. Returns nil if there is none.
+func (o ObjectInfo) UserMetadataHeaders() map[string]string {
+	// StatObject and GetObject set Metadata and strip UserMetadata;
+	// list results leave Metadata nil and carry the stripped form in
+	// UserMetadataStripped.
+	stripped := o.UserMetadataStripped
+	if o.Metadata != nil {
+		stripped = o.UserMetadata
+	}
+	if len(stripped) == 0 {
+		return nil
+	}
+	m := make(map[string]string, len(stripped))
+	for k, v := range stripped {
+		m[amzMetaPrefix+k] = v
+	}
+	return m
 }
 
 // ObjectMultipartInfo container for multipart object metadata.
