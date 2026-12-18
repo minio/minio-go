@@ -25,7 +25,10 @@ import (
 	"time"
 )
 
-var errMissingStorageClass = errors.New("storage-class cannot be empty")
+var (
+	errMissingStorageClass      = errors.New("storage-class cannot be empty")
+	errMultipleFilterConditions = errors.New("lifecycle filter can set only one of Prefix, Tag, ObjectSizeLessThan, ObjectSizeGreaterThan and And; combine conditions with And")
+)
 
 // AbortIncompleteMultipartUpload structure, not supported yet on MinIO
 type AbortIncompleteMultipartUpload struct {
@@ -316,12 +319,38 @@ func (f Filter) MarshalJSON() ([]byte, error) {
 	return json.Marshal(newf)
 }
 
+// conditionCount returns how many of the filter's top-level conditions are set.
+func (f Filter) conditionCount() int {
+	n := 0
+	if !f.And.IsEmpty() {
+		n++
+	}
+	if !f.Tag.IsEmpty() {
+		n++
+	}
+	if f.Prefix != "" {
+		n++
+	}
+	if f.ObjectSizeLessThan > 0 {
+		n++
+	}
+	if f.ObjectSizeGreaterThan > 0 {
+		n++
+	}
+	return n
+}
+
 // MarshalXML - produces the xml representation of the Filter struct
 // at most one of Prefix, And, Tag, ObjectSizeGreaterThan and
-// ObjectSizeLessThan is present in the output.
+// ObjectSizeLessThan is present in the output. A Filter that sets more
+// than one of them is rejected, since emitting only one would widen the
+// rule to objects the caller meant to exclude; combine them with And.
 // A zero-value Filter marshals as <Filter><Prefix></Prefix></Filter>;
 // suppressing the element entirely is the caller's responsibility.
 func (f Filter) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
+	if f.conditionCount() > 1 {
+		return errMultipleFilterConditions
+	}
 	if err := e.EncodeToken(start); err != nil {
 		return err
 	}
