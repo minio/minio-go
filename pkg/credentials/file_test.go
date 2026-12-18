@@ -1033,6 +1033,37 @@ func TestFileMinioClient(t *testing.T) {
 	}
 }
 
+func TestFileMinioClientSessionToken(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "config.json")
+	cfg := `{
+	"version": "10",
+	"aliases": {
+		"temp": {
+			"url": "https://localhost:9000",
+			"accessKey": "accessKey",
+			"secretKey": "secret",
+			"sessionToken": "token",
+			"api": "S3v4",
+			"path": "auto"
+		}
+	}
+}`
+	if err := os.WriteFile(filename, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	credValues, err := NewFileMinioClient(filename, "temp").GetWithContext(defaultCredContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if credValues.AccessKeyID != "accessKey" || credValues.SecretAccessKey != "secret" {
+		t.Errorf("unexpected keys %q/%q", credValues.AccessKeyID, credValues.SecretAccessKey)
+	}
+	if credValues.SessionToken != "token" {
+		t.Errorf("Expected session token 'token', got %q", credValues.SessionToken)
+	}
+}
+
 // TestFileAWSSSOCallerContext verifies that the caller context carried by
 // CredContext cancels or bounds the SSO portal request, and that the
 // provider-level ssoPortalRequestTimeout bound stays enforced alongside it.
