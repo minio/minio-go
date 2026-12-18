@@ -2148,6 +2148,16 @@ func TestBucketPolicyResourceMatch(t *testing.T) {
 		// Proves that the name space is flat.
 		{generateResource("minio-bucket", "Asia/China/India/States/Bihar/output.txt"), generateStatement(fmt.Sprintf("%s%s", awsResourcePrefix,
 			"minio-bucket"+"/*/India/*/Bihar/*")), true},
+		// Test case - 12.
+		// The parts around a wildcard must not overlap: bucket/ab*b needs at least "abb".
+		{generateResource("minio-bucket", "ab"), generateStatement(fmt.Sprintf("%s%s", awsResourcePrefix, "minio-bucket"+"/ab*b")), false},
+		// Test case - 13.
+		{generateResource("minio-bucket", "abb"), generateStatement(fmt.Sprintf("%s%s", awsResourcePrefix, "minio-bucket"+"/ab*b")), true},
+		// Test case - 14.
+		// bucket/a*a* needs two "a"s.
+		{generateResource("minio-bucket", "a"), generateStatement(fmt.Sprintf("%s%s", awsResourcePrefix, "minio-bucket"+"/a*a*")), false},
+		// Test case - 15.
+		{generateResource("minio-bucket", "aa"), generateStatement(fmt.Sprintf("%s%s", awsResourcePrefix, "minio-bucket"+"/a*a*")), true},
 	}
 	for i, testCase := range testCases {
 		resources := testCase.statement.Resources.FuncMatch(resourceMatch, testCase.resourceToMatch)
