@@ -89,6 +89,7 @@ func (p *FileMinioClient) retrieve() (Value, error) {
 	return Value{
 		AccessKeyID:     hostCfg.AccessKey,
 		SecretAccessKey: hostCfg.SecretKey,
+		SessionToken:    hostCfg.SessionToken,
 		SignerType:      parseSignatureType(hostCfg.API),
 	}, nil
 }
@@ -111,10 +112,11 @@ func (p *FileMinioClient) IsExpired() bool {
 
 // hostConfig configuration of a host.
 type hostConfig struct {
-	URL       string `json:"url"`
-	AccessKey string `json:"accessKey"`
-	SecretKey string `json:"secretKey"`
-	API       string `json:"api"`
+	URL          string `json:"url"`
+	AccessKey    string `json:"accessKey"`
+	SecretKey    string `json:"secretKey"`
+	SessionToken string `json:"sessionToken"`
+	API          string `json:"api"`
 }
 
 // config config version.
