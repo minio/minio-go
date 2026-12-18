@@ -18,6 +18,7 @@
 package replication
 
 import (
+	"reflect"
 	"testing"
 )
 
@@ -345,6 +346,49 @@ func TestEditReplicationRule(t *testing.T) {
 		}
 		if err == nil && testCase.expectedErr != "" {
 			t.Errorf("Test %d: Expected %s, got %s", i+1, testCase.expectedErr, err)
+		}
+	}
+}
+
+// Tests that changing only the prefix of a rule keeps its tag filter as it
+// was, and doesn't add an empty tag that the server rejects.
+func TestEditReplicationRulePrefixKeepsTags(t *testing.T) {
+	testCases := []struct {
+		filter       Filter
+		expectedTags []Tag
+	}{
+		{filter: Filter{Prefix: "xyz/"}},
+		{filter: Filter{Tag: Tag{Key: "k1", Value: "v1"}}, expectedTags: []Tag{{Key: "k1", Value: "v1"}}},
+		{
+			filter:       Filter{And: And{Prefix: "xyz/", Tags: []Tag{{Key: "k1", Value: "v1"}, {Key: "k2", Value: "v2"}}}},
+			expectedTags: []Tag{{Key: "k1", Value: "v1"}, {Key: "k2", Value: "v2"}},
+		},
+	}
+
+	for i, testCase := range testCases {
+		cfg := Config{
+			Rules: []Rule{{
+				ID:          "xyz.id",
+				Status:      Enabled,
+				Priority:    1,
+				Filter:      testCase.filter,
+				Destination: Destination{Bucket: "arn:minio:replication::id:destbucket"},
+			}},
+		}
+		if err := cfg.EditRule(Options{ID: "xyz.id", Prefix: "abc/"}); err != nil {
+			t.Fatalf("Test %d: unexpected error: %v", i+1, err)
+		}
+		filter := cfg.Rules[0].Filter
+		if filter.And.Prefix != "abc/" {
+			t.Errorf("Test %d: expected prefix abc/, got %q", i+1, filter.And.Prefix)
+		}
+		if !reflect.DeepEqual(filter.And.Tags, testCase.expectedTags) {
+			t.Errorf("Test %d: expected tags %v, got %v", i+1, testCase.expectedTags, filter.And.Tags)
+		}
+		for _, tag := range filter.And.Tags {
+			if err := tag.Validate(); err != nil {
+				t.Errorf("Test %d: invalid tag %v in And: %v", i+1, tag, err)
+			}
 		}
 	}
 }
