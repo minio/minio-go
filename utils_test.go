@@ -729,3 +729,31 @@ func TestQuoteETag(t *testing.T) {
 		}
 	}
 }
+
+// TestToObjectInfoExpires checks that every HTTP-date format is parsed and
+// that an invalid Expires value, which servers store as sent, does not fail
+// the whole stat.
+func TestToObjectInfoExpires(t *testing.T) {
+	want := time.Date(1994, time.November, 6, 8, 49, 37, 0, time.UTC)
+	cases := map[string]time.Time{
+		"Sun, 06 Nov 1994 08:49:37 GMT":  want, // IMF-fixdate
+		"Sunday, 06-Nov-94 08:49:37 GMT": want, // obsolete RFC 850
+		"Sun Nov  6 08:49:37 1994":       want, // obsolete asctime
+		"0":                              {},
+		"-1":                             {},
+		"not a date":                     {},
+	}
+	for value, expected := range cases {
+		h := http.Header{}
+		h.Set("Last-Modified", "Sun, 06 Nov 1994 08:49:37 GMT")
+		h.Set("Expires", value)
+		oi, err := ToObjectInfo("bucket", "object", h)
+		if err != nil {
+			t.Errorf("Expires %q: unexpected error: %v", value, err)
+			continue
+		}
+		if !oi.Expires.Equal(expected) {
+			t.Errorf("Expires %q: got %v, want %v", value, oi.Expires, expected)
+		}
+	}
+}

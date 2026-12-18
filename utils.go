@@ -387,20 +387,14 @@ func ToObjectInfo(bucketName, objectName string, h http.Header) (ObjectInfo, err
 		contentType = "application/octet-stream"
 	}
 
-	expiryStr := h.Get("Expires")
+	// Expires is stored as the client sent it, so it may hold any value.
+	// Accept every HTTP-date format and leave Expires unset for anything
+	// else (RFC 9111 treats invalid values such as "0" as already expired)
+	// instead of failing the whole stat; the raw value stays in Headers.
 	var expiry time.Time
-	if expiryStr != "" {
-		expiry, err = parseRFC7231Time(expiryStr)
-		if err != nil {
-			return ObjectInfo{}, ErrorResponse{
-				Code:       InternalError,
-				Message:    fmt.Sprintf("'Expiry' is not in supported format: %v", err),
-				BucketName: bucketName,
-				Key:        objectName,
-				RequestID:  h.Get("x-amz-request-id"),
-				HostID:     h.Get("x-amz-id-2"),
-				Region:     h.Get("x-amz-bucket-region"),
-			}
+	if expiryStr := h.Get("Expires"); expiryStr != "" {
+		if expiry, err = parseRFC7231Time(expiryStr); err != nil {
+			expiry, _ = http.ParseTime(expiryStr)
 		}
 	}
 
