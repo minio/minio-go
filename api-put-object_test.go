@@ -403,3 +403,52 @@ func TestPutObjectSingleLongerReader(t *testing.T) {
 		})
 	}
 }
+
+// A single PUT that is retried must send the trailing checksum of the body it
+// sends again, not of every byte sent across the attempts.
+func TestPutObjectRetryTrailingChecksum(t *testing.T) {
+	data := bytes.Repeat([]byte("abcdefgh"), 1024)
+	want := ChecksumCRC32C.EncodeToString(data)
+
+	var attempts atomic.Int32
+	sums := make(chan string, 2)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("reading request body: %v", err)
+		}
+		_, trailer, _ := strings.Cut(string(body), ChecksumCRC32C.Key()+":")
+		sum, _, _ := strings.Cut(trailer, "\n")
+		sums <- sum
+		// Refuse the first attempt once its body was read in full.
+		if attempts.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("ETag", `"etag"`)
+	}))
+	defer srv.Close()
+
+	clnt, err := New(srv.Listener.Addr().String(), &Options{
+		Creds:           credentials.NewStaticV4("foo", "foo12345", ""),
+		Region:          "us-east-1",
+		Secure:          true,
+		Transport:       srv.Client().Transport,
+		TrailingHeaders: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = clnt.PutObject(t.Context(), "bucket", "object", bytes.NewReader(data), int64(len(data)),
+		PutObjectOptions{Checksum: ChecksumCRC32C}); err != nil {
+		t.Fatalf("PutObject: %v", err)
+	}
+	if n := attempts.Load(); n != 2 {
+		t.Fatalf("requests = %d, want 2", n)
+	}
+	for i := 1; i <= 2; i++ {
+		if got := <-sums; got != want {
+			t.Errorf("attempt %d sent %s %q, want %q", i, ChecksumCRC32C.Key(), got, want)
+		}
+	}
+}
