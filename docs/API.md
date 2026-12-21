@@ -487,6 +487,7 @@ info, err := minioClient.AppendObject(context.Background(), "my-bucket-name", "m
 if err != nil {
 	log.Fatalln(err)
 }
+fmt.Println("Successfully appended to object: ", info)
 ```
 
 <a name="GetObject"></a>
@@ -1130,7 +1131,21 @@ removeOpts := minio.RemoveObjectsOptions{
 	GovernanceBypass: true,
 }
 
-results, err := minioClient.RemoveObjectsWithIter(context.Background(), "my-bucketname", minioClient.ListObjectsIter(context.Background(), "my-bucketname", opts), removeOpts)
+// Pass the listed objects on, and stop at the first listing error.
+var listErr error
+objects := func(yield func(minio.ObjectInfo) bool) {
+	for object := range minioClient.ListObjectsIter(context.Background(), "my-bucketname", opts) {
+		if object.Err != nil {
+			listErr = object.Err
+			return
+		}
+		if !yield(object) {
+			return
+		}
+	}
+}
+
+results, err := minioClient.RemoveObjectsWithIter(context.Background(), "my-bucketname", objects, removeOpts)
 if err != nil {
 	log.Fatalln(err)
 }
@@ -1139,6 +1154,10 @@ for result := range results {
 	if result.Err != nil {
 		fmt.Printf("Error detected during deletion: %v\n", result.Err)
 	}
+}
+
+if listErr != nil {
+	log.Fatalln("Error detected during listing:", listErr)
 }
 ```
 
