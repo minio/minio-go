@@ -183,3 +183,54 @@ func TestListObjectAnnotationsPagesAndForms(t *testing.T) {
 		t.Fatalf("sent prefixes %q", prefixes)
 	}
 }
+
+// The annotation APIs guard the parent object's ETag, and ObjectInfo carries
+// that ETag with its quotes stripped. Both operations put the caller's value
+// on the wire the way the rest of the client does, so an ETag read from a
+// listing or a stat can be handed straight back.
+func TestObjectAnnotationSendsTheConditionItWasGiven(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		etag  string
+		unset bool
+		want  string
+	}{
+		{name: "no condition", unset: true},
+		{name: "an etag as ObjectInfo carries it", etag: "d41d8cd98f00b204e9800998ecf8427e", want: `"d41d8cd98f00b204e9800998ecf8427e"`},
+		{name: "an etag already quoted", etag: `"d41d8cd98f00b204e9800998ecf8427e"`, want: `"d41d8cd98f00b204e9800998ecf8427e"`},
+		{name: "a multipart etag", etag: "d41d8cd98f00b204e9800998ecf8427e-7", want: `"d41d8cd98f00b204e9800998ecf8427e-7"`},
+		{name: "whatever etag the object has", etag: "*", want: "*"},
+		{name: "a weak etag, which carries its own quotes", etag: `W/"d41d8cd98f00b204e9800998ecf8427e"`, want: `W/"d41d8cd98f00b204e9800998ecf8427e"`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var got http.Header
+			c := annotationTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				got = r.Header.Clone()
+				w.Header().Set("ETag", `"4a1b"`)
+				w.WriteHeader(http.StatusOK)
+			})
+
+			putOpts := PutObjectAnnotationOptions{}
+			if !test.unset {
+				putOpts.IfMatch = test.etag
+			}
+			if _, err := c.PutObjectAnnotation(context.Background(), "bucket", "object", "label", []byte(testAnnotationPayload), putOpts); err != nil {
+				t.Fatalf("PutObjectAnnotation: %v", err)
+			}
+			if value := got.Get(amzObjectIfMatchHeader); value != test.want {
+				t.Errorf("PutObjectAnnotation %s = %q, want %q", amzObjectIfMatchHeader, value, test.want)
+			}
+
+			removeOpts := RemoveObjectAnnotationOptions{}
+			if !test.unset {
+				removeOpts.IfMatch = test.etag
+			}
+			if err := c.RemoveObjectAnnotation(context.Background(), "bucket", "object", "label", removeOpts); err != nil {
+				t.Fatalf("RemoveObjectAnnotation: %v", err)
+			}
+			if value := got.Get(amzObjectIfMatchHeader); value != test.want {
+				t.Errorf("RemoveObjectAnnotation %s = %q, want %q", amzObjectIfMatchHeader, value, test.want)
+			}
+		})
+	}
+}
