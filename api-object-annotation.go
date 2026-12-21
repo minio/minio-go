@@ -158,7 +158,7 @@ func (c *Client) PutObjectAnnotation(ctx context.Context, bucketName, objectName
 
 	headers := make(http.Header)
 	if opts.IfMatch != "" {
-		headers.Set(amzObjectIfMatchHeader, opts.IfMatch)
+		headers.Set(amzObjectIfMatchHeader, quoteETag(opts.IfMatch))
 	}
 	headers.Set(checksum.Key(), checksum.EncodeToString(payload))
 
@@ -323,7 +323,7 @@ func (c *Client) RemoveObjectAnnotation(ctx context.Context, bucketName, objectN
 
 	headers := make(http.Header)
 	if opts.IfMatch != "" {
-		headers.Set(amzObjectIfMatchHeader, opts.IfMatch)
+		headers.Set(amzObjectIfMatchHeader, quoteETag(opts.IfMatch))
 	}
 
 	resp, err := c.executeMethod(ctx, http.MethodDelete, requestMetadata{
