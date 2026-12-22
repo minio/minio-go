@@ -205,6 +205,37 @@ func TestIAM(t *testing.T) {
 	}
 }
 
+func TestIAMIMDSEndpoint(t *testing.T) {
+	t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", "")
+	t.Setenv("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "")
+	t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", "")
+
+	server := initIMDSv2Server("2099-01-01T00:00:00Z", false)
+	defer server.Close()
+
+	for _, tc := range []struct {
+		name     string
+		endpoint string
+		env      string
+	}{
+		{name: "environment", env: server.URL},
+		{name: "environment with trailing slash", env: server.URL + "/"},
+		{name: "explicit endpoint wins", endpoint: server.URL, env: "http://other.example.com"},
+		{name: "explicit endpoint with trailing slash", endpoint: server.URL + "/", env: "http://other.example.com"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("AWS_EC2_METADATA_SERVICE_ENDPOINT", tc.env)
+			creds, err := NewIAM(tc.endpoint).GetWithContext(localOnlyClient())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if creds.AccessKeyID != "accessKey" {
+				t.Errorf("Expected accessKey, got %q", creds.AccessKeyID)
+			}
+		})
+	}
+}
+
 func TestIAMFailAssume(t *testing.T) {
 	server := initIMDSv2Server("2014-12-16T01:51:37Z", true)
 	defer server.Close()
@@ -288,13 +319,18 @@ func TestEcsTask(t *testing.T) {
 }
 
 func TestEcsTaskFullURI(t *testing.T) {
+	imds := initTestFailServer()
+	defer imds.Close()
+	t.Setenv("AWS_EC2_METADATA_SERVICE_ENDPOINT", imds.URL)
+
 	server := initEcsTaskTestServer("2014-12-16T01:51:37Z")
 	defer server.Close()
 	p := &IAM{}
-	// Reach the full-URI arm regardless of the ambient environment: the
-	// web identity token file and the relative URI both take precedence.
+	// Use the ECS full URI even when web identity, ECS relative URI or
+	// EKS pod identity is configured in the environment.
 	t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", "")
 	t.Setenv("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "")
+	t.Setenv("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", "")
 	t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI",
 		fmt.Sprintf("%s%s", server.URL, "/v2/credentials?id=task_credential_id"))
 	creds, err := p.RetrieveWithCredContext(defaultCredContext)
@@ -327,7 +363,7 @@ func TestEcsTaskFullURIContainerToken(t *testing.T) {
 	}))
 	defer server.Close()
 
-	// Use the Container fields regardless of the ambient environment.
+	// Clear ambient credentials before configuring each case.
 	t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", "")
 	t.Setenv("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "")
 	t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", "")
@@ -360,6 +396,25 @@ func TestEcsTaskFullURIContainerToken(t *testing.T) {
 		}
 		if gotAuth != "static-token" {
 			t.Errorf("Expected Authorization \"static-token\", got %q", gotAuth)
+		}
+	})
+
+	t.Run("EKS pod identity ignores the metadata endpoint", func(t *testing.T) {
+		gotAuth = ""
+		imds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			t.Error("unexpected request to the EC2 metadata endpoint")
+			w.WriteHeader(http.StatusBadRequest)
+		}))
+		defer imds.Close()
+		t.Setenv("AWS_EC2_METADATA_SERVICE_ENDPOINT", imds.URL)
+		t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", server.URL)
+		t.Setenv("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", tokenFile)
+
+		if _, err := NewIAM("").GetWithContext(localOnlyClient()); err != nil {
+			t.Fatal(err)
+		}
+		if gotAuth != "file-token" {
+			t.Errorf("Expected Authorization \"file-token\", got %q", gotAuth)
 		}
 	})
 }
