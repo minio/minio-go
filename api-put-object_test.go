@@ -27,6 +27,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -533,5 +534,62 @@ func TestPutObjectRetryChecksumEarlyResponse(t *testing.T) {
 	_, trailer, _ := strings.Cut(string(body), ChecksumCRC32C.Key()+":")
 	if got, _, _ := strings.Cut(trailer, "\n"); got != want {
 		t.Errorf("retry sent %s %q, want %q", ChecksumCRC32C.Key(), got, want)
+	}
+}
+
+// lockedReader makes Read and Seek safe to call from two attempts.
+type lockedReader struct {
+	mu sync.Mutex
+	io.ReadSeeker
+}
+
+func (r *lockedReader) Read(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.ReadSeeker.Read(p)
+}
+
+func (r *lockedReader) Seek(offset int64, whence int) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.ReadSeeker.Seek(offset, whence)
+}
+
+// The body of a refused attempt can reach EOF, which sets its trailer, while
+// the retry is prepared. Run with -race.
+func TestPutObjectRetryTrailerNotShared(t *testing.T) {
+	data := []byte("abcdefgh")
+	done := make(chan struct{})
+	var attempts int
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		attempts++
+		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody, Request: r}
+		if attempts == 1 {
+			go func() {
+				defer close(done)
+				io.Copy(io.Discard, r.Body)
+			}()
+			resp.StatusCode = http.StatusServiceUnavailable
+		}
+		return resp, nil
+	})
+
+	clnt, err := New("localhost:9000", &Options{
+		Creds:           credentials.NewStaticV4("foo", "foo12345", ""),
+		Region:          "us-east-1",
+		Secure:          true,
+		Transport:       transport,
+		TrailingHeaders: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = clnt.PutObject(t.Context(), "bucket", "object", &lockedReader{ReadSeeker: bytes.NewReader(data)}, int64(len(data)),
+		PutObjectOptions{Checksum: ChecksumCRC32C}); err != nil {
+		t.Fatalf("PutObject: %v", err)
+	}
+	<-done
+	if attempts != 2 {
+		t.Fatalf("requests = %d, want 2", attempts)
 	}
 }

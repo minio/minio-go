@@ -739,7 +739,7 @@ func (c *Client) executeMethod(ctx context.Context, method string, metadata requ
 		}
 	}
 
-	contentBody := metadata.contentBody
+	contentBody, baseTrailer := metadata.contentBody, metadata.trailer
 	for range c.newRetryTimer(ctx, reqRetry, DefaultRetryUnit, DefaultRetryCap, MaxJitter) {
 		// Retry executes the following function body if request has an
 		// error until maxRetries have been exhausted, retry attempts are
@@ -758,7 +758,7 @@ func (c *Client) executeMethod(ctx context.Context, method string, metadata requ
 			// answer before it has read the whole body, so the transport can
 			// still be reading the body of the previous attempt here.
 			crc := metadata.addCrc.Hasher()
-			trailer := metadata.trailer.Clone()
+			trailer := baseTrailer.Clone()
 			if trailer == nil {
 				trailer = make(http.Header, 1)
 			}
