@@ -237,6 +237,9 @@ func memoryErrorResponse(res *http.Response) ErrorResponse {
 	if json.Unmarshal(body, &decoded) == nil && decoded.Code != "" {
 		decoded.StatusCode = errResp.StatusCode
 		decoded.Server = errResp.Server
+		// A padded region is signed for verbatim, and one that is only
+		// whitespace reads as a region to redirect to rather than as none.
+		decoded.Region = strings.TrimSpace(decoded.Region)
 		return decoded
 	}
 
