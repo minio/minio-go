@@ -20,6 +20,7 @@ package minio
 import (
 	"context"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 
@@ -97,6 +98,9 @@ func (c *Client) FGetObject(ctx context.Context, bucketName, objectName, filePat
 	// Initialize get object request headers to set the
 	// appropriate range offsets to read from.
 	if st.Size() > 0 {
+		// The resume range must not reach the headers map the caller
+		// still holds and may reuse for other objects.
+		opts.headers = maps.Clone(opts.headers)
 		opts.SetRange(st.Size(), 0)
 		if opts.Checksum && objectStat.ChecksumMode == ChecksumFullObjectMode.String() {
 			if hasherReader := c.newChecksumVerifyingReader(objectStat); hasherReader != nil {
