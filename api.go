@@ -41,6 +41,7 @@ import (
 	"github.com/dustin/go-humanize"
 	md5simd "github.com/minio/md5-simd"
 	"github.com/minio/minio-go/v7/pkg/credentials"
+	"github.com/minio/minio-go/v7/pkg/encrypt"
 	"github.com/minio/minio-go/v7/pkg/kvcache"
 	"github.com/minio/minio-go/v7/pkg/s3utils"
 	"github.com/minio/minio-go/v7/pkg/set"
@@ -583,6 +584,15 @@ type requestMetadata struct {
 	expect200OKWithError bool
 }
 
+// traceSecretHeaders are the request headers whose value alone gives access
+// to data or credentials, so trace output must not show it.
+var traceSecretHeaders = []string{
+	"X-Amz-Security-Token",
+	"X-Amz-S3session-Token",
+	encrypt.SseCustomerKey,
+	encrypt.SseCopyCustomerKey,
+}
+
 // dumpHTTP - dump HTTP request and response.
 func (c *Client) dumpHTTP(req *http.Request, resp *http.Response, doErr error) error {
 	// Starts http dump.
@@ -595,6 +605,11 @@ func (c *Client) dumpHTTP(req *http.Request, resp *http.Response, doErr error) e
 	origAuth := req.Header.Get("Authorization")
 	if origAuth != "" {
 		req.Header.Set("Authorization", redactSignature(origAuth))
+	}
+	for _, header := range traceSecretHeaders {
+		if req.Header.Get(header) != "" {
+			req.Header.Set(header, "**REDACTED**")
+		}
 	}
 
 	// Only display request header.
