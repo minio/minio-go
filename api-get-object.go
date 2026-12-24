@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"sync"
 
@@ -53,6 +54,10 @@ func (c *Client) GetObject(ctx context.Context, bucketName, objectName string, o
 		}
 		return newRDMAObject(objectName, n), nil
 	}
+
+	// The reads below set Range and If-Match, which must not reach the
+	// headers map the caller still holds and may reuse for other objects.
+	opts.headers = maps.Clone(opts.headers)
 
 	gctx, cancel := context.WithCancel(ctx)
 
