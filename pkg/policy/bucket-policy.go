@@ -669,12 +669,15 @@ func resourceMatch(pattern, resource string) bool {
 	if !strings.HasPrefix(resource, parts[0]) {
 		return false
 	}
+	// Match each part against what is left after the previous one, so that
+	// the parts cannot overlap.
+	resource = resource[len(parts[0]):]
 	for i := 1; i < end; i++ {
-		if !strings.Contains(resource, parts[i]) {
+		idx := strings.Index(resource, parts[i])
+		if idx < 0 {
 			return false
 		}
-		idx := strings.Index(resource, parts[i]) + len(parts[i])
-		resource = resource[idx:]
+		resource = resource[idx+len(parts[i]):]
 	}
 	return tGlob || strings.HasSuffix(resource, parts[end])
 }
