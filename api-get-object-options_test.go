@@ -47,9 +47,9 @@ func TestGetObjectLeavesCallerOptionsUnchanged(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	get := func(t *testing.T, opts GetObjectOptions, read func(*Object) error) {
+	get := func(t *testing.T, object string, opts GetObjectOptions, read func(*Object) error) {
 		t.Helper()
-		obj, err := clnt.GetObject(ctx, "bucket", "first", opts)
+		obj, err := clnt.GetObject(ctx, "bucket", object, opts)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -67,7 +67,7 @@ func TestGetObjectLeavesCallerOptionsUnchanged(t *testing.T) {
 		{
 			name: "ReadAt",
 			use: func(t *testing.T, opts GetObjectOptions) {
-				get(t, opts, func(obj *Object) error {
+				get(t, "first", opts, func(obj *Object) error {
 					_, err := obj.ReadAt(make([]byte, 4), 2)
 					return err
 				})
@@ -76,7 +76,7 @@ func TestGetObjectLeavesCallerOptionsUnchanged(t *testing.T) {
 		{
 			name: "Seek then Read",
 			use: func(t *testing.T, opts GetObjectOptions) {
-				get(t, opts, func(obj *Object) error {
+				get(t, "first", opts, func(obj *Object) error {
 					if _, err := obj.Seek(5, io.SeekStart); err != nil {
 						return err
 					}
@@ -89,7 +89,7 @@ func TestGetObjectLeavesCallerOptionsUnchanged(t *testing.T) {
 			name:   "Seek keeps the caller's range",
 			header: "bytes=0-9",
 			use: func(t *testing.T, opts GetObjectOptions) {
-				get(t, opts, func(obj *Object) error {
+				get(t, "first", opts, func(obj *Object) error {
 					if _, err := obj.Seek(5, io.SeekStart); err != nil {
 						return err
 					}
@@ -141,11 +141,11 @@ func TestGetObjectLeavesCallerOptionsUnchanged(t *testing.T) {
 		var opts GetObjectOptions
 		opts.Set("x-amz-expected-bucket-owner", "123456789012")
 
-		get(t, opts, func(obj *Object) error {
+		get(t, "first", opts, func(obj *Object) error {
 			_, err := obj.ReadAt(make([]byte, 4), 0)
 			return err
 		})
-		get(t, opts, func(obj *Object) error {
+		get(t, "second", opts, func(obj *Object) error {
 			got, err := io.ReadAll(obj)
 			if err == nil && !bytes.Equal(got, payload) {
 				t.Errorf("second read = %q, want %q", got, payload)
