@@ -144,7 +144,12 @@ func (i *STSCertificateIdentity) RetrieveWithCredContext(cc *CredContext) (Value
 		client = defaultCredContext.Client
 	}
 
-	tr, ok := client.Transport.(*http.Transport)
+	// Like net/http, use the default transport if the client has none.
+	rt := client.Transport
+	if rt == nil {
+		rt = http.DefaultTransport
+	}
+	tr, ok := rt.(*http.Transport)
 	if !ok {
 		return Value{}, fmt.Errorf("CredContext should contain an http.Transport value")
 	}
@@ -159,6 +164,8 @@ func (i *STSCertificateIdentity) RetrieveWithCredContext(cc *CredContext) (Value
 	// Clone the HTTP client (patch the HTTP transport)
 	clientCopy := *client
 	clientCopy.Transport = trCopy
+	// The cloned transport is used only once.
+	defer clientCopy.CloseIdleConnections()
 
 	resp, err := clientCopy.Do(req)
 	if err != nil {
