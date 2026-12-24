@@ -739,18 +739,7 @@ func (c *Client) executeMethod(ctx context.Context, method string, metadata requ
 		}
 	}
 
-	if metadata.addCrc != nil && metadata.contentLength > 0 {
-		if metadata.trailer == nil {
-			metadata.trailer = make(http.Header, 1)
-		}
-		crc := metadata.addCrc.Hasher()
-		metadata.contentBody = newHashReaderWrapper(metadata.contentBody, crc, func(hash []byte) {
-			// Update trailer when done.
-			metadata.trailer.Set(metadata.addCrc.Key(), base64.StdEncoding.EncodeToString(hash))
-		})
-		metadata.trailer.Set(metadata.addCrc.Key(), base64.StdEncoding.EncodeToString(crc.Sum(nil)))
-	}
-
+	contentBody, baseTrailer := metadata.contentBody, metadata.trailer
 	for range c.newRetryTimer(ctx, reqRetry, DefaultRetryUnit, DefaultRetryCap, MaxJitter) {
 		// Retry executes the following function body if request has an
 		// error until maxRetries have been exhausted, retry attempts are
@@ -762,6 +751,23 @@ func (c *Client) executeMethod(ctx context.Context, method string, metadata requ
 				// If seek failed, no need to retry.
 				return nil, err
 			}
+		}
+
+		if metadata.addCrc != nil && metadata.contentLength > 0 {
+			// Every attempt gets its own hasher and trailer. A server may
+			// answer before it has read the whole body, so the transport can
+			// still be reading the body of the previous attempt here.
+			crc := metadata.addCrc.Hasher()
+			trailer := baseTrailer.Clone()
+			if trailer == nil {
+				trailer = make(http.Header, 1)
+			}
+			trailer.Set(metadata.addCrc.Key(), base64.StdEncoding.EncodeToString(crc.Sum(nil)))
+			metadata.contentBody = newHashReaderWrapper(contentBody, crc, func(hash []byte) {
+				// Update trailer when done.
+				trailer.Set(metadata.addCrc.Key(), base64.StdEncoding.EncodeToString(hash))
+			})
+			metadata.trailer = trailer
 		}
 
 		// Instantiate a new request.
