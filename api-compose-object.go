@@ -46,20 +46,32 @@ type CopyDestOptions struct {
 
 	ChecksumType ChecksumType
 
-	// `userMeta` is the user-metadata key-value pairs to be set on the
-	// destination. The keys are automatically prefixed with `x-amz-meta-`
-	// if needed. If nil is passed, and if only a single source (of any
-	// size) is provided in the ComposeObject call, then metadata from the
-	// source is copied to the destination.
-	// if no user-metadata is provided, it is copied from source
-	// (when there is only one source object in the compose
-	// request)
+	// UserMetadata is the metadata to set on the destination. It is sent
+	// only when ReplaceMetadata is true, and ignored otherwise.
+	//
+	// Each key is sent as given. A key that already names a header the SDK
+	// knows is sent as that header: Content-Type, Cache-Control,
+	// Content-Encoding, Content-Disposition, Content-Language, Expires, the
+	// storage class, x-minio-*, x-amz-acl, x-amz-grant-*, x-amz-checksum-*,
+	// the server-side encryption headers, and the few other x-amz-* headers
+	// the SDK sets itself: object lock, website redirect,
+	// x-amz-metadata-directive, x-amz-object-annotation-directive and
+	// x-amz-replication-status. These are sent after the headers set from
+	// the fields above, so they replace them; an x-amz-metadata-directive
+	// key replaces the REPLACE directive. Any other key, including any other
+	// x-amz-* name such as x-amz-tagging, is sent as user metadata, with
+	// `X-Amz-Meta-` added. To keep a header-like name as user metadata,
+	// write the prefix yourself, e.g. `X-Amz-Meta-Content-Type`.
+	//
+	// This matters when reusing ObjectInfo.UserMetadata from StatObject:
+	// its keys come back without the `X-Amz-Meta-` prefix, so add it back
+	// before passing the map here, or a key such as Content-Type will be
+	// sent as the real header.
 	UserMetadata map[string]string
-	// UserMetadata is only set to destination if ReplaceMetadata is true
-	// other value is UserMetadata is ignored and we preserve src.UserMetadata
-	// NOTE: if you set this value to true and now metadata is present
-	// in UserMetadata your destination object will not have any metadata
-	// set.
+	// ReplaceMetadata replaces the destination's metadata with UserMetadata.
+	// When false, UserMetadata is ignored and the source's metadata is
+	// copied (the first source's, for ComposeObject). When true with an
+	// empty UserMetadata, the destination has no user metadata.
 	ReplaceMetadata bool
 
 	// `userTags` is the user defined object tags to be set on destination.
@@ -120,23 +132,6 @@ const (
 	ExcludeAnnotationsDirective = "EXCLUDE"
 )
 
-// Process custom-metadata to remove a `x-amz-meta-` prefix if
-// present and validate that keys are distinct (after this
-// prefix removal).
-func filterCustomMeta(userMeta map[string]string) map[string]string {
-	m := make(map[string]string)
-	for k, v := range userMeta {
-		if strings.HasPrefix(strings.ToLower(k), "x-amz-meta-") {
-			k = k[len("x-amz-meta-"):]
-		}
-		if _, ok := m[k]; ok {
-			continue
-		}
-		m[k] = v
-	}
-	return m
-}
-
 // Marshal converts all the CopyDestOptions into their
 // equivalent HTTP header representation
 func (opts CopyDestOptions) Marshal(header http.Header) {
@@ -194,12 +189,15 @@ func (opts CopyDestOptions) Marshal(header http.Header) {
 
 	if opts.ReplaceMetadata {
 		header.Set("x-amz-metadata-directive", replaceDirective)
-		for k, v := range filterCustomMeta(opts.UserMetadata) {
-			if isAmzHeader(k) || isStandardHeader(k) || isStorageClassHeader(k) || isMinioHeader(k) {
-				header.Set(k, v)
-			} else {
-				header.Set("x-amz-meta-"+k, v)
-			}
+		// Keys are classified as they were given, by the same rule PutObject
+		// uses. Taking an `x-amz-meta-` prefix off first made a key the caller
+		// meant as user metadata read as the header named inside it:
+		// `x-amz-meta-cache-control` went out as a real Cache-Control, and
+		// `x-amz-meta-content-type` overwrote the Content-Type set above.
+		// Where the map also held `Content-Type` (as mc's does), the two
+		// collapsed to one key and Go's map order picked which survived.
+		for k, v := range opts.UserMetadata {
+			header.Set(userMetadataHeader(k), v)
 		}
 	}
 }
@@ -215,6 +213,19 @@ func (opts CopyDestOptions) validate() (err error) {
 	}
 	if opts.Progress != nil && opts.Size < 0 {
 		return errInvalidArgument("For progress bar effective size needs to be specified")
+	}
+	// Only where it will be sent. UserMetadata is read under this flag alone,
+	// and refusing a map the copy is documented to ignore would fail a request
+	// that has always been fine.
+	//
+	// Syntax only: unlike PutObject, a copy has always accepted headers such
+	// as Content-Type or X-Amz-Storage-Class in UserMetadata and sent them as
+	// headers, and callers (mc among them) pass a source's whole header map
+	// this way.
+	if opts.ReplaceMetadata {
+		if err = validateUserMetadataSyntax(opts.UserMetadata); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -570,7 +581,13 @@ func (c *Client) ComposeObject(ctx context.Context, dst CopyDestOptions, srcs ..
 	if dst.ReplaceMetadata {
 		userMeta = dst.UserMetadata
 	} else {
-		userMeta = srcObjectInfos[0].UserMetadata
+		// ObjectInfo.UserMetadata has the X-Amz-Meta- prefix taken off. Put it
+		// back so a key named like a header (X-Amz-Meta-Content-Type) stays
+		// user metadata instead of going out as the header named inside it.
+		userMeta = make(map[string]string, len(srcObjectInfos[0].UserMetadata))
+		for k, v := range srcObjectInfos[0].UserMetadata {
+			userMeta[amzMetaPrefix+k] = v
+		}
 	}
 
 	var userTags map[string]string
