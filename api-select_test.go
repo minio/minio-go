@@ -160,3 +160,35 @@ func TestSelectResultsShortReads(t *testing.T) {
 		t.Fatalf("expected %q, got %q", "row\n", got)
 	}
 }
+
+// TestSelectResultsTruncated verifies that results which stop before the End
+// event are never reported as complete, wherever the stream is cut.
+func TestSelectResultsTruncated(t *testing.T) {
+	records := encodeSelectMessage(map[string]string{
+		"message-type": "event",
+		"event-type":   "Records",
+		"content-type": "application/octet-stream",
+	}, []byte("row\n"))
+	end := encodeSelectMessage(map[string]string{
+		"message-type": "event",
+		"event-type":   "End",
+	}, nil)
+	stream := append(records, end...)
+
+	// The End event is acted on once its headers are read, before its CRC.
+	for n := 0; n <= len(stream)-4; n++ {
+		body := io.NopCloser(bytes.NewReader(stream[:n]))
+		res, err := NewSelectResults(&http.Response{StatusCode: http.StatusOK, Body: body}, "bucket")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = io.ReadAll(res)
+		res.Close()
+		if n < len(stream)-4 && err != io.ErrUnexpectedEOF {
+			t.Errorf("cut after %d of %d bytes: expected %v, got %v", n, len(stream), io.ErrUnexpectedEOF, err)
+		}
+		if n == len(stream)-4 && err != nil {
+			t.Errorf("complete stream: unexpected error %v", err)
+		}
+	}
+}
