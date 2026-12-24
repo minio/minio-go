@@ -136,4 +136,21 @@ func TestGetObjectLeavesCallerOptionsUnchanged(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("reused for a second object", func(t *testing.T) {
+		var opts GetObjectOptions
+		opts.Set("x-amz-expected-bucket-owner", "123456789012")
+
+		get(t, opts, func(obj *Object) error {
+			_, err := obj.ReadAt(make([]byte, 4), 0)
+			return err
+		})
+		get(t, opts, func(obj *Object) error {
+			got, err := io.ReadAll(obj)
+			if err == nil && !bytes.Equal(got, payload) {
+				t.Errorf("second read = %q, want %q", got, payload)
+			}
+			return err
+		})
+	})
 }
