@@ -25,16 +25,18 @@ import (
 	"testing"
 )
 
-// TestSTSCertificateIdentityNilTLSClientConfig verifies that a transport
-// without a TLSClientConfig does not panic when the client certificate is set.
-func TestSTSCertificateIdentityNilTLSClientConfig(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Write([]byte(`<AssumeRoleWithCertificateResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+const assumeRoleWithCertificateBody = `<AssumeRoleWithCertificateResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
 <AssumeRoleWithCertificateResult><Credentials>
 <AccessKeyId>accessKey</AccessKeyId><SecretAccessKey>secret</SecretAccessKey>
 <SessionToken>token</SessionToken><Expiration>2026-01-01T00:00:00Z</Expiration>
 </Credentials></AssumeRoleWithCertificateResult>
-</AssumeRoleWithCertificateResponse>`))
+</AssumeRoleWithCertificateResponse>`
+
+// TestSTSCertificateIdentityNilTLSClientConfig verifies that a transport
+// without a TLSClientConfig does not panic when the client certificate is set.
+func TestSTSCertificateIdentityNilTLSClientConfig(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(assumeRoleWithCertificateBody))
 	}))
 	defer server.Close()
 
@@ -52,5 +54,36 @@ func TestSTSCertificateIdentityNilTLSClientConfig(t *testing.T) {
 	}
 	if value.AccessKeyID != "accessKey" {
 		t.Errorf("Expected access key %q, got %q", "accessKey", value.AccessKeyID)
+	}
+}
+
+// TestSTSCertificateIdentityDefaultTransport verifies that clients without a
+// transport use http.DefaultTransport, as net/http does.
+func TestSTSCertificateIdentityDefaultTransport(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(assumeRoleWithCertificateBody))
+	}))
+	defer server.Close()
+
+	testCases := map[string][]CertificateIdentityOption{
+		"default client": nil,
+		"custom client": {func(i *STSCertificateIdentity) {
+			i.Client = &http.Client{}
+		}},
+	}
+	for name, options := range testCases {
+		t.Run(name, func(t *testing.T) {
+			creds, err := NewSTSCertificateIdentity(server.URL, tls.Certificate{}, options...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			value, err := creds.GetWithContext(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if value.AccessKeyID != "accessKey" {
+				t.Errorf("Expected access key %q, got %q", "accessKey", value.AccessKeyID)
+			}
+		})
 	}
 }
