@@ -164,16 +164,15 @@ func TestSelectResultsShortReads(t *testing.T) {
 // TestSelectResultsTruncated verifies that results which stop before the End
 // event are never reported as complete, wherever the stream is cut.
 func TestSelectResultsTruncated(t *testing.T) {
-	records := encodeSelectMessage(map[string]string{
+	stream := encodeSelectMessage(map[string]string{
 		"message-type": "event",
 		"event-type":   "Records",
 		"content-type": "application/octet-stream",
 	}, []byte("row\n"))
-	end := encodeSelectMessage(map[string]string{
+	stream = append(stream, encodeSelectMessage(map[string]string{
 		"message-type": "event",
 		"event-type":   "End",
-	}, nil)
-	stream := append(records, end...)
+	}, nil)...)
 
 	// The End event is acted on once its headers are read, before its CRC.
 	for n := 0; n <= len(stream)-4; n++ {
