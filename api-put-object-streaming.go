@@ -827,11 +827,15 @@ func (c *Client) putObjectDo(ctx context.Context, bucketName, objectName string,
 	if opts.Checksum.IsSet() {
 		reqMetadata.addCrc = &opts.Checksum
 	} else if addCrc {
-		// If user has added checksums, don't add them ourselves.
-		for k := range opts.UserMetadata {
-			if strings.HasPrefix(strings.ToLower(k), "x-amz-checksum-") {
-				addCrc = false
+		// If user has added checksums, don't add them ourselves. The algorithm
+		// and mode of AutoChecksum, which PutObject adds, are no checksums.
+		for k, v := range opts.UserMetadata {
+			k = strings.ToLower(k)
+			if !strings.HasPrefix(k, "x-amz-checksum-") || k == amzChecksumMode ||
+				k == amzChecksumAlgo && v == opts.AutoChecksum.String() {
+				continue
 			}
+			addCrc = false
 		}
 		if addCrc {
 			opts.AutoChecksum.SetDefault(ChecksumFullObjectCRC32C)
