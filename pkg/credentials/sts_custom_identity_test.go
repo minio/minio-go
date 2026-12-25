@@ -62,9 +62,16 @@ func TestCustomTokenIdentityError(t *testing.T) {
 		})
 	}
 
-	t.Run("no XML", func(t *testing.T) {
-		if err := customTokenError(t, "bad gateway"); err == nil || err.Error() != "400 Bad Request" {
-			t.Errorf("expected HTTP status, got %v", err)
-		}
-	})
+	for name, body := range map[string]string{
+		"no XML":             "bad gateway",
+		"no body":            "",
+		"STS error, no code": `<ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"></ErrorResponse>`,
+		"S3 error, no code":  `<Error></Error>`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := customTokenError(t, body); err == nil || err.Error() != "400 Bad Request" {
+				t.Errorf("expected HTTP status, got %v", err)
+			}
+		})
+	}
 }

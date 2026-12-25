@@ -22,7 +22,6 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"time"
@@ -130,20 +129,18 @@ func (c *CustomTokenIdentity) RetrieveWithCredContext(cc *CredContext) (value Va
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		var errResp ErrorResponse
-		buf, err := io.ReadAll(resp.Body)
-		if err != nil {
-			return value, err
-		}
-		_, err = xmlDecodeAndBody(bytes.NewReader(buf), &errResp)
+		buf, err := xmlDecodeAndBody(resp.Body, &errResp)
 		if err != nil {
 			var s3Err Error
-			if _, err = xmlDecodeAndBody(bytes.NewReader(buf), &s3Err); err != nil {
-				// Not an error of the server, but for example of a proxy.
-				return value, errors.New(resp.Status)
+			if _, err = xmlDecodeAndBody(bytes.NewReader(buf), &s3Err); err == nil {
+				errResp.RequestID = s3Err.RequestID
+				errResp.STSError.Code = s3Err.Code
+				errResp.STSError.Message = s3Err.Message
 			}
-			errResp.RequestID = s3Err.RequestID
-			errResp.STSError.Code = s3Err.Code
-			errResp.STSError.Message = s3Err.Message
+		}
+		if errResp.STSError.Code == "" && errResp.STSError.Message == "" {
+			// Not an error of the server, but for example of a proxy.
+			return value, errors.New(resp.Status)
 		}
 		return value, errResp
 	}
