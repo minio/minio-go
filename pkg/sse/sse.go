@@ -30,6 +30,9 @@ type ApplySSEByDefault struct {
 // Rule layer encapsulates default encryption configuration
 type Rule struct {
 	Apply ApplySSEByDefault `xml:"ApplyServerSideEncryptionByDefault"`
+	// BucketKeyEnabled makes S3 use an S3 Bucket Key for SSE-KMS. The MinIO
+	// server ignores it.
+	BucketKeyEnabled bool `xml:"BucketKeyEnabled,omitempty"`
 }
 
 // Configuration is the default encryption configuration structure
