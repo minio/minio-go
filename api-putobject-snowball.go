@@ -51,7 +51,9 @@ type SnowballOptions struct {
 	Compress bool
 
 	// SkipErrs if enabled will skip any errors while reading the
-	// object content while creating the snowball archive
+	// object content while creating the snowball archive.
+	// Each object is then read completely, into memory or a second
+	// temporary file depending on InMemory, before it is added.
 	SkipErrs bool
 }
 
@@ -99,6 +101,68 @@ type readSeekCloser interface {
 	io.Reader
 	io.Closer
 	io.Seeker
+}
+
+// snowballSpool holds the content of a single object, in file or, if that is
+// nil, in memory. A tar entry cannot be taken back once its header is written,
+// so an object which may be skipped has to be read completely before that.
+type snowballSpool struct {
+	file *os.File
+	mem  bytes.Buffer
+}
+
+// fill replaces the content of the spool with the content of obj. An error of
+// the object itself is returned as objErr, an error of the spool as err.
+func (s *snowballSpool) fill(obj SnowballObject) (content io.Reader, objErr, err error) {
+	var dst io.Writer = &s.mem
+	content = &s.mem
+	s.mem.Reset()
+	if s.file != nil {
+		if _, err = s.file.Seek(0, io.SeekStart); err != nil {
+			return nil, nil, err
+		}
+		if err = s.file.Truncate(0); err != nil {
+			return nil, nil, err
+		}
+		dst, content = s.file, s.file
+	}
+
+	// One more byte is enough to notice content longer than obj.Size.
+	src := &readErrorRecorder{Reader: io.LimitReader(obj.Content, obj.Size+1)}
+	n, err := io.Copy(dst, src)
+	if src.err != nil {
+		return nil, src.err, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if n < obj.Size {
+		return nil, io.ErrUnexpectedEOF, nil
+	}
+	if n > obj.Size {
+		return nil, tar.ErrWriteTooLong, nil
+	}
+	if s.file != nil {
+		if _, err = s.file.Seek(0, io.SeekStart); err != nil {
+			return nil, nil, err
+		}
+	}
+	return content, nil, nil
+}
+
+// readErrorRecorder records the error of the embedded reader, other than
+// io.EOF, to tell it from an error of the writer in io.Copy.
+type readErrorRecorder struct {
+	io.Reader
+	err error
+}
+
+func (r *readErrorRecorder) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if err != nil && err != io.EOF {
+		r.err = err
+	}
+	return n, err
 }
 
 // PutObjectsSnowball will put multiple objects with a single put call.
@@ -163,6 +227,17 @@ func (c *Client) PutObjectsSnowball(ctx context.Context, bucketName string, opts
 	}
 	t := tar.NewWriter(tmpWriter)
 
+	var spool snowballSpool
+	if opts.SkipErrs && !opts.InMemory {
+		f, err := os.CreateTemp("", "s3-putsnowballobjects-spool-*")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(f.Name())
+		defer f.Close()
+		spool.file = f
+	}
+
 objectLoop:
 	for {
 		select {
@@ -176,6 +251,19 @@ objectLoop:
 			closeObj := func() {}
 			if obj.Close != nil {
 				closeObj = obj.Close
+			}
+
+			if opts.SkipErrs {
+				content, objErr, err := spool.fill(obj)
+				if err != nil {
+					closeObj()
+					return err
+				}
+				if objErr != nil {
+					closeObj()
+					continue
+				}
+				obj.Content = content
 			}
 
 			// Trim accidental slash prefix.
@@ -206,16 +294,10 @@ objectLoop:
 			n, err := io.Copy(t, obj.Content)
 			if err != nil {
 				closeObj()
-				if opts.SkipErrs {
-					continue
-				}
 				return err
 			}
 			if n != obj.Size {
 				closeObj()
-				if opts.SkipErrs {
-					continue
-				}
 				return io.ErrUnexpectedEOF
 			}
 			closeObj()
