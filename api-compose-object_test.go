@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/xml"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -636,5 +637,42 @@ func TestComposeObjectKeepsSourceUserMetaNamedLikeAHeader(t *testing.T) {
 	}
 	if got := header.Get("Content-Type"); got == "application/json" {
 		t.Errorf("source user metadata went out as the header Content-Type = %q", got)
+	}
+}
+
+// A compose that fails in its last request must not leave its parts on the
+// server.
+func TestComposeObjectAbortsFailedComplete(t *testing.T) {
+	var last string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		last = r.Method + " " + r.URL.RawQuery
+		switch {
+		case r.Method == http.MethodHead:
+			w.Header().Set("Content-Length", "5242880")
+			w.Header().Set("Last-Modified", "Wed, 21 Oct 2015 07:28:00 GMT")
+		case r.Method == http.MethodDelete:
+			w.WriteHeader(http.StatusNoContent)
+		case r.URL.Query().Has("uploads"):
+			io.WriteString(w, `<InitiateMultipartUploadResult><UploadId>id</UploadId></InitiateMultipartUploadResult>`)
+		case r.Method == http.MethodPost:
+			w.WriteHeader(http.StatusBadRequest)
+			io.WriteString(w, `<Error><Code>InvalidPart</Code></Error>`)
+		default:
+			io.WriteString(w, `<CopyPartResult><ETag>"etag"</ETag><LastModified>2015-10-21T07:28:00Z</LastModified></CopyPartResult>`)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := New(srv.Listener.Addr().String(), &Options{Region: "us-east-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := CopySrcOptions{Bucket: "bucket", Object: "src"}
+	_, err = c.ComposeObject(context.Background(), CopyDestOptions{Bucket: "bucket", Object: "dst"}, src, src)
+	if code := ToErrorResponse(err).Code; code != InvalidPart {
+		t.Errorf("expected error %s, got %v", InvalidPart, err)
+	}
+	if want := "DELETE uploadId=id"; last != want {
+		t.Errorf("expected last request %q, got %q", want, last)
 	}
 }
