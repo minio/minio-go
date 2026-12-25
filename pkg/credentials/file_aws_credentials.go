@@ -104,6 +104,10 @@ type FileAWSCredentials struct {
 	// retrieved states if the credentials have been successfully retrieved.
 	retrieved bool
 
+	// neverExpires states if the credentials come from a credential_process
+	// which returned no expiration.
+	neverExpires bool
+
 	// overrideSSOCacheDir overrides, for tests, the directory holding the
 	// cached SSO tokens (defaults to ~/.aws/sso/cache).
 	overrideSSOCacheDir string
@@ -132,6 +136,7 @@ func (p *FileAWSCredentials) retrieve(cc *CredContext) (Value, error) {
 	}
 
 	p.retrieved = false
+	p.neverExpires = false
 
 	var (
 		iniConfig  *ini.File
@@ -216,6 +221,8 @@ func (p *FileAWSCredentials) retrieve(cc *CredContext) (Value, error) {
 			return Value{}, err
 		}
 		p.retrieved = true
+		// Expiration is optional, without it the credentials are not refreshed.
+		p.neverExpires = externalProcessCredentials.Expiration.IsZero()
 		p.SetExpiration(externalProcessCredentials.Expiration, DefaultExpiryWindow)
 		return Value{
 			AccessKeyID:     externalProcessCredentials.AccessKeyID,
@@ -376,6 +383,11 @@ func ssoPortalBaseURL(region string) string {
 		suffix = "amazonaws.eu"
 	}
 	return fmt.Sprintf("https://portal.sso.%s.%s", region, suffix)
+}
+
+// IsExpired returns if the credentials are expired.
+func (p *FileAWSCredentials) IsExpired() bool {
+	return !p.neverExpires && p.Expiry.IsExpired()
 }
 
 // Retrieve reads and extracts the shared credentials from the current
