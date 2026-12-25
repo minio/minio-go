@@ -460,3 +460,32 @@ func TestPutObjectAutoChecksum(t *testing.T) {
 		})
 	}
 }
+
+// TestCorePutObjectPayloadHash verifies that no checksum is added to the
+// trailer if the caller provides the SHA256 of the payload.
+func TestCorePutObjectPayloadHash(t *testing.T) {
+	const data = "hello"
+	var hash, trailer string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		hash, trailer = r.Header.Get("X-Amz-Content-Sha256"), r.Header.Get("X-Amz-Trailer")
+	}))
+	defer srv.Close()
+
+	core, err := NewCore(srv.Listener.Addr().String(), &Options{
+		Creds:           credentials.NewStaticV4("accesskey", "secretkey", ""),
+		Region:          "us-east-1",
+		Secure:          true,
+		Transport:       srv.Client().Transport,
+		TrailingHeaders: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := sum256Hex([]byte(data))
+	if _, err = core.PutObject(context.Background(), "bucket", "object", strings.NewReader(data), int64(len(data)), "", want, PutObjectOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if hash != want || trailer != "" {
+		t.Errorf("expected payload hash %q without trailer, got %q with trailer %q", want, hash, trailer)
+	}
+}
