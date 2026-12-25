@@ -95,6 +95,9 @@ func (c *Client) PutObjectTagging(ctx context.Context, bucketName, objectName st
 	if err := s3utils.CheckValidBucketName(bucketName); err != nil {
 		return err
 	}
+	if err := s3utils.CheckValidObjectName(objectName); err != nil {
+		return err
+	}
 
 	// Get resources properly escaped and lined up before
 	// using them in http request.
@@ -151,6 +154,14 @@ type GetObjectTaggingOptions struct {
 //
 // Returns the object's tags or an error if the operation fails.
 func (c *Client) GetObjectTagging(ctx context.Context, bucketName, objectName string, opts GetObjectTaggingOptions) (*tags.Tags, error) {
+	// Input validation.
+	if err := s3utils.CheckValidBucketName(bucketName); err != nil {
+		return nil, err
+	}
+	if err := s3utils.CheckValidObjectName(objectName); err != nil {
+		return nil, err
+	}
+
 	// Get resources properly escaped and lined up before
 	// using them in http request.
 	urlValues := make(url.Values)
@@ -241,6 +252,14 @@ func (opts RemoveObjectTaggingOptions) Header() http.Header {
 //
 // Returns an error if the operation fails.
 func (c *Client) RemoveObjectTagging(ctx context.Context, bucketName, objectName string, opts RemoveObjectTaggingOptions) error {
+	// Input validation.
+	if err := s3utils.CheckValidBucketName(bucketName); err != nil {
+		return err
+	}
+	if err := s3utils.CheckValidObjectName(objectName); err != nil {
+		return err
+	}
+
 	// Get resources properly escaped and lined up before
 	// using them in http request.
 	urlValues := make(url.Values)

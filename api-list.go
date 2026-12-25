@@ -1209,6 +1209,14 @@ func (c *Client) findUploadIDs(ctx context.Context, bucketName, objectName strin
 // begin.
 // ?max-parts - Maximum parts to be listed per request.
 func (c *Client) listObjectPartsQuery(ctx context.Context, bucketName, objectName, uploadID string, partNumberMarker, maxParts int) (ListObjectPartsResult, error) {
+	// Input validation.
+	if err := s3utils.CheckValidBucketName(bucketName); err != nil {
+		return ListObjectPartsResult{}, err
+	}
+	if err := s3utils.CheckValidObjectName(objectName); err != nil {
+		return ListObjectPartsResult{}, err
+	}
+
 	// Get resources properly escaped and lined up before using them in http request.
 	urlValues := make(url.Values)
 	// Set part number marker.
