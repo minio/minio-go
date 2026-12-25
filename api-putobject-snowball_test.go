@@ -44,7 +44,10 @@ func TestPutObjectsSnowballSkipErrs(t *testing.T) {
 			for _, skipErrs := range []bool{true, false} {
 				t.Run(fmt.Sprintf("inMemory=%v,compress=%v,skipErrs=%v", inMemory, compress, skipErrs), func(t *testing.T) {
 					tmpDir := t.TempDir()
-					t.Setenv("TMPDIR", tmpDir)
+					// Windows uses TMP or TEMP.
+					for _, env := range []string{"TMPDIR", "TMP", "TEMP"} {
+						t.Setenv(env, tmpDir)
+					}
 					var got []string
 					srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 						// The archive has no trailer, so the reader ends with io.EOF
@@ -123,5 +126,23 @@ func TestPutObjectsSnowballSkipErrs(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// TestCopySnowballObjectErrors verifies that an error of the temporary storage
+// is not taken for an unreadable object, even if both fail.
+func TestCopySnowballObjectErrors(t *testing.T) {
+	errRead, errWrite := errors.New("read failure"), errors.New("write failure")
+	// Returns the data together with the error.
+	src := iotest.DataErrReader(io.MultiReader(strings.NewReader("he"), iotest.ErrReader(errRead)))
+	if _, objErr, err := copySnowballObject(io.Discard, src); objErr != errRead || err != nil {
+		t.Errorf("expected the read error only, got %v and %v", objErr, err)
+	}
+
+	src = iotest.DataErrReader(io.MultiReader(strings.NewReader("he"), iotest.ErrReader(errRead)))
+	pr, pw := io.Pipe()
+	pr.CloseWithError(errWrite)
+	if _, objErr, err := copySnowballObject(pw, src); objErr != nil || err != errWrite {
+		t.Errorf("expected the write error only, got %v and %v", objErr, err)
 	}
 }

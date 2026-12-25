@@ -22,6 +22,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -128,13 +129,9 @@ func (s *snowballSpool) fill(obj SnowballObject) (content io.Reader, objErr, err
 	}
 
 	// One more byte is enough to notice content longer than obj.Size.
-	src := &readErrorRecorder{Reader: io.LimitReader(obj.Content, obj.Size+1)}
-	n, err := io.Copy(dst, src)
-	if src.err != nil {
-		return nil, src.err, nil
-	}
-	if err != nil {
-		return nil, nil, err
+	n, objErr, err := copySnowballObject(dst, io.LimitReader(obj.Content, obj.Size+1))
+	if objErr != nil || err != nil {
+		return nil, objErr, err
 	}
 	if n < obj.Size {
 		return nil, io.ErrUnexpectedEOF, nil
@@ -150,20 +147,32 @@ func (s *snowballSpool) fill(obj SnowballObject) (content io.Reader, objErr, err
 	return content, nil, nil
 }
 
-// readErrorRecorder records the error of the embedded reader, other than
-// io.EOF, to tell it from an error of the writer in io.Copy.
-type readErrorRecorder struct {
-	io.Reader
-	err error
+// copySnowballObject copies src to dst. An error of src is returned as objErr,
+// an error of dst as err.
+func copySnowballObject(dst io.Writer, src io.Reader) (n int64, objErr, err error) {
+	n, err = io.Copy(dst, snowballReader{src})
+	var readErr *snowballReadError
+	if errors.As(err, &readErr) {
+		return n, readErr.err, nil
+	}
+	return n, nil, err
 }
 
-func (r *readErrorRecorder) Read(p []byte) (int, error) {
+// snowballReader marks the errors of the embedded reader, other than io.EOF,
+// to tell them from an error of the writer in io.Copy.
+type snowballReader struct{ io.Reader }
+
+func (r snowballReader) Read(p []byte) (int, error) {
 	n, err := r.Reader.Read(p)
 	if err != nil && err != io.EOF {
-		r.err = err
+		err = &snowballReadError{err}
 	}
 	return n, err
 }
+
+type snowballReadError struct{ err error }
+
+func (e *snowballReadError) Error() string { return e.err.Error() }
 
 // PutObjectsSnowball will put multiple objects with a single put call.
 // A (compressed) TAR file will be created which will contain multiple objects.
