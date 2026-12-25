@@ -23,10 +23,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -399,6 +401,58 @@ func TestPutObjectSingleLongerReader(t *testing.T) {
 			}
 			if n := started.Load(); n > tc.started {
 				t.Errorf("requests = %d, want at most %d", n, tc.started)
+			}
+		})
+	}
+}
+
+// TestPutObjectKeepsUserMetadata verifies that uploads do not change the
+// UserMetadata of the caller, who may share it between concurrent uploads.
+func TestPutObjectKeepsUserMetadata(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+	}))
+	defer srv.Close()
+
+	clnt, err := New(strings.TrimPrefix(srv.URL, "http://"), &Options{
+		Creds:           credentials.NewStaticV4("accesskey", "secretkey", ""),
+		Region:          "us-east-1",
+		TrailingHeaders: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	putObject := func(opts PutObjectOptions) error {
+		_, err := clnt.PutObject(context.Background(), "bucket", "object", strings.NewReader("hello"), 5, opts)
+		return err
+	}
+	putObjectsSnowball := func(opts PutObjectOptions) error {
+		objs := make(chan SnowballObject, 1)
+		objs <- SnowballObject{Key: "object", Size: 5, Content: strings.NewReader("hello")}
+		close(objs)
+		return clnt.PutObjectsSnowball(context.Background(), "bucket", SnowballOptions{Opts: opts, InMemory: true}, objs)
+	}
+
+	for name, put := range map[string]func(PutObjectOptions) error{
+		"PutObject":          putObject,
+		"PutObjectsSnowball": putObjectsSnowball,
+	} {
+		t.Run(name, func(t *testing.T) {
+			metadata := map[string]string{"key": "value"}
+			var wg sync.WaitGroup
+			for range 8 {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					if err := put(PutObjectOptions{UserMetadata: metadata}); err != nil {
+						t.Error(err)
+					}
+				}()
+			}
+			wg.Wait()
+			if want := map[string]string{"key": "value"}; !maps.Equal(metadata, want) {
+				t.Errorf("expected the metadata to stay %v, got %v", want, metadata)
 			}
 		})
 	}
