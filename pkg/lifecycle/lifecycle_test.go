@@ -732,6 +732,38 @@ func TestLifecycleMarshalXML(t *testing.T) {
 			expectedXMLOut: "<LifecycleConfiguration><Rule><Expiration><Days>30</Days></Expiration><ID>expire-large</ID><Filter><ObjectSizeGreaterThan>1048576</ObjectSizeGreaterThan></Filter><Status>Enabled</Status></Rule></LifecycleConfiguration>",
 		},
 		{
+			testDescription: "Ensure zero days of the transitions are sent",
+			input: Configuration{
+				Rules: []Rule{
+					{
+						ID:                          "transition-now",
+						Status:                      "Enabled",
+						RuleFilter:                  Filter{Prefix: "logs/"},
+						NoncurrentVersionTransition: NoncurrentVersionTransition{StorageClass: "GLACIER"},
+						Transition:                  Transition{StorageClass: "GLACIER"},
+					},
+				},
+			},
+			expectedXMLOut: "<LifecycleConfiguration><Rule><ID>transition-now</ID><Filter><Prefix>logs/</Prefix></Filter><NoncurrentVersionTransition><StorageClass>GLACIER</StorageClass><NoncurrentDays>0</NoncurrentDays></NoncurrentVersionTransition><Status>Enabled</Status><Transition><StorageClass>GLACIER</StorageClass><Days>0</Days></Transition></Rule></LifecycleConfiguration>",
+		},
+		{
+			testDescription: "Ensure a transition with a date has no days",
+			input: Configuration{
+				Rules: []Rule{
+					{
+						ID:         "transition-date",
+						Status:     "Enabled",
+						RuleFilter: Filter{Prefix: "logs/"},
+						Transition: Transition{
+							Date:         ExpirationDate{time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)},
+							StorageClass: "GLACIER",
+						},
+					},
+				},
+			},
+			expectedXMLOut: "<LifecycleConfiguration><Rule><ID>transition-date</ID><Filter><Prefix>logs/</Prefix></Filter><Status>Enabled</Status><Transition><Date>2027-01-01T00:00:00Z</Date><StorageClass>GLACIER</StorageClass></Transition></Rule></LifecycleConfiguration>",
+		},
+		{
 			testDescription: "Ensure an ObjectSizeLessThan-only Filter marshals its size condition",
 			input: Configuration{
 				Rules: []Rule{
