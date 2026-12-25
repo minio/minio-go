@@ -165,7 +165,7 @@ func (t *Config) AddFilterSuffix(suffix string) {
 	newFilterRule := FilterRule{Name: "suffix", Value: suffix}
 	// Replace any suffix rule if existing and add to the list otherwise
 	for index := range t.Filter.S3Key.FilterRules {
-		if t.Filter.S3Key.FilterRules[index].Name == "suffix" {
+		if strings.EqualFold(t.Filter.S3Key.FilterRules[index].Name, "suffix") {
 			t.Filter.S3Key.FilterRules[index] = newFilterRule
 			return
 		}
@@ -181,7 +181,7 @@ func (t *Config) AddFilterPrefix(prefix string) {
 	newFilterRule := FilterRule{Name: "prefix", Value: prefix}
 	// Replace any prefix rule if existing and add to the list otherwise
 	for index := range t.Filter.S3Key.FilterRules {
-		if t.Filter.S3Key.FilterRules[index].Name == "prefix" {
+		if strings.EqualFold(t.Filter.S3Key.FilterRules[index].Name, "prefix") {
 			t.Filter.S3Key.FilterRules[index] = newFilterRule
 			return
 		}
@@ -207,7 +207,8 @@ func EqualEventTypeList(a, b []EventType) bool {
 	return setA.Difference(setB).IsEmpty()
 }
 
-// EqualFilterRuleList tells whether a and b contain the same filters
+// EqualFilterRuleList tells whether a and b contain the same filters.
+// The case of the names is ignored, AWS S3 returns "Prefix" and "Suffix".
 func EqualFilterRuleList(a, b []FilterRule) bool {
 	if len(a) != len(b) {
 		return false
@@ -215,12 +216,12 @@ func EqualFilterRuleList(a, b []FilterRule) bool {
 
 	setA := set.NewStringSet()
 	for _, i := range a {
-		setA.Add(fmt.Sprintf("%s-%s", i.Name, i.Value))
+		setA.Add(fmt.Sprintf("%s-%s", strings.ToLower(i.Name), i.Value))
 	}
 
 	setB := set.NewStringSet()
 	for _, i := range b {
-		setB.Add(fmt.Sprintf("%s-%s", i.Name, i.Value))
+		setB.Add(fmt.Sprintf("%s-%s", strings.ToLower(i.Name), i.Value))
 	}
 
 	return setA.Difference(setB).IsEmpty()
