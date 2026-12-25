@@ -122,8 +122,12 @@ func (n NoncurrentVersionTransition) MarshalXML(e *xml.Encoder, start xml.StartE
 	if n.isNull() {
 		return nil
 	}
-	type noncurrentVersionTransitionWrapper NoncurrentVersionTransition
-	return e.EncodeElement(noncurrentVersionTransitionWrapper(n), start)
+	// NoncurrentDays is always sent: zero means an immediate transition.
+	return e.EncodeElement(struct {
+		StorageClass            string
+		NoncurrentDays          int
+		NewerNoncurrentVersions int `xml:",omitempty"`
+	}{n.StorageClass, int(n.NoncurrentDays), n.NewerNoncurrentVersions}, start)
 }
 
 // Tag structure key/value pair representing an object tag to apply lifecycle configuration
@@ -200,13 +204,22 @@ func (t Transition) IsNull() bool {
 	return t.StorageClass == ""
 }
 
-// MarshalXML is transition is non null
+// MarshalXML encodes the transition if it is non null. Without a Date it always
+// has Days, as zero days means an immediate transition.
 func (t Transition) MarshalXML(en *xml.Encoder, startElement xml.StartElement) error {
 	if t.IsNull() {
 		return nil
 	}
-	type transitionWrapper Transition
-	return en.EncodeElement(transitionWrapper(t), startElement)
+	tr := struct {
+		Date         ExpirationDate `xml:",omitempty"`
+		StorageClass string
+		Days         *int
+	}{Date: t.Date, StorageClass: t.StorageClass}
+	if t.IsDateNull() || !t.IsDaysNull() {
+		days := int(t.Days)
+		tr.Days = &days
+	}
+	return en.EncodeElement(tr, startElement)
 }
 
 // Compression is a MinIO AIStor extension with no S3 equivalent: it compresses
