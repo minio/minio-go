@@ -947,7 +947,7 @@ func (c *Client) newRequest(ctx context.Context, method string, metadata request
 	var value credentials.Value
 	var served bool
 	if express {
-		value, served = c.sessionFromCache(metadata.bucketName)
+		value, served = c.sessionFromCache(metadata.bucketName, SessionReadWrite)
 	} else if c.credsProvider == nil || !c.credsProvider.IsExpired() {
 		value, err = c.credsProvider.GetWithContext(c.credContext(ctx))
 		served = true
