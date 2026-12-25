@@ -1016,12 +1016,13 @@ func (c *Client) listIncompleteUploads(ctx context.Context, bucketName, objectPr
 			// list all multipart uploads.
 			result, err := c.listMultipartUploadsQuery(ctx, bucketName, objectMarker, uploadIDMarker, objectPrefix, delimiter, 0)
 			if err != nil {
-				// Do not block: the consumer may have stopped reading.
+				// Wait for a consumer that still reads the previous entry, it
+				// would take the listing for complete without the error.
 				select {
 				case objectMultipartStatCh <- ObjectMultipartInfo{
 					Err: err,
 				}:
-				default:
+				case <-ctx.Done():
 				}
 				return
 			}
