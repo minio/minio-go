@@ -18,6 +18,7 @@
 package credentials
 
 import (
+	"bytes"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -127,7 +128,21 @@ func (c *CustomTokenIdentity) RetrieveWithCredContext(cc *CredContext) (value Va
 
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return value, errors.New(resp.Status)
+		var errResp ErrorResponse
+		buf, err := xmlDecodeAndBody(resp.Body, &errResp)
+		if err != nil {
+			var s3Err Error
+			if _, err = xmlDecodeAndBody(bytes.NewReader(buf), &s3Err); err == nil {
+				errResp.RequestID = s3Err.RequestID
+				errResp.STSError.Code = s3Err.Code
+				errResp.STSError.Message = s3Err.Message
+			}
+		}
+		if errResp.STSError.Code == "" && errResp.STSError.Message == "" {
+			// Not an error of the server, but for example of a proxy.
+			return value, errors.New(resp.Status)
+		}
+		return value, errResp
 	}
 
 	r := AssumeRoleWithCustomTokenResponse{}
