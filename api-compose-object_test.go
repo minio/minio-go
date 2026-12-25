@@ -638,3 +638,22 @@ func TestComposeObjectKeepsSourceUserMetaNamedLikeAHeader(t *testing.T) {
 		t.Errorf("source user metadata went out as the header Content-Type = %q", got)
 	}
 }
+
+// TestCopySrcOptionsTimeZone verifies that the time conditions of a copy are
+// sent in GMT for a time of any location.
+func TestCopySrcOptionsTimeZone(t *testing.T) {
+	date := time.Date(2026, time.March, 1, 2, 0, 0, 0, time.FixedZone("IST", 5*60*60+30*60))
+	header := make(http.Header)
+	CopySrcOptions{
+		Bucket:               "bucket",
+		Object:               "object",
+		MatchModifiedSince:   date,
+		MatchUnmodifiedSince: date,
+	}.Marshal(header)
+
+	for _, name := range []string{"x-amz-copy-source-if-modified-since", "x-amz-copy-source-if-unmodified-since"} {
+		if got, want := header.Get(name), "Sat, 28 Feb 2026 20:30:00 GMT"; got != want {
+			t.Errorf("%s: expected %q, got %q", name, want, got)
+		}
+	}
+}
