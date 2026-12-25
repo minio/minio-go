@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 )
 
 // StringSet - uses map as set of strings.
@@ -125,17 +126,26 @@ func (set *StringSet) UnmarshalJSON(data []byte) error {
 	if err = json.Unmarshal(data, &sl); err == nil {
 		*set = make(StringSet)
 		for _, s := range sl {
-			set.Add(fmt.Sprintf("%v", s))
+			set.Add(jsonValueString(s))
 		}
 	} else {
 		var s interface{}
 		if err = json.Unmarshal(data, &s); err == nil {
 			*set = make(StringSet)
-			set.Add(fmt.Sprintf("%v", s))
+			set.Add(jsonValueString(s))
 		}
 	}
 
 	return err
+}
+
+// jsonValueString returns the string for a decoded JSON value. A number is
+// never in scientific notation, which %v uses for large ones.
+func jsonValueString(v interface{}) string {
+	if f, ok := v.(float64); ok {
+		return strconv.FormatFloat(f, 'f', -1, 64)
+	}
+	return fmt.Sprintf("%v", v)
 }
 
 // String - returns printable string of the set.
