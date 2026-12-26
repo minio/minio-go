@@ -51,6 +51,13 @@ func trimEtag(etag string) string {
 	return strings.TrimSuffix(etag, "\"")
 }
 
+func quoteETag(etag string) string {
+	if etag == "*" || strings.HasPrefix(etag, `W/"`) {
+		return etag
+	}
+	return `"` + trimEtag(etag) + `"`
+}
+
 var expirationRegex = regexp.MustCompile(`expiry-date="(.*?)", rule-id="(.*?)"`)
 
 func amzExpirationToExpiryDateRuleID(expiration string) (time.Time, string) {
@@ -569,7 +576,7 @@ var supportedHeaders = map[string]bool{
 	"x-amz-website-redirect-location":     true,
 	"x-amz-object-lock-mode":              true,
 	"x-amz-metadata-directive":            true,
-	"x-amz-annotation-directive":          true,
+	"x-amz-object-annotation-directive":   true,
 	"x-amz-object-lock-retain-until-date": true,
 	"expires":                             true,
 	"x-amz-replication-status":            true,

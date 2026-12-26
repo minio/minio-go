@@ -18,6 +18,7 @@
 package tags
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 )
@@ -102,6 +103,85 @@ func TestParseTags(t *testing.T) {
 				} else {
 					t.Logf("%s", tt)
 				}
+			}
+		})
+	}
+}
+
+func TestSetExistingKeyAtLimit(t *testing.T) {
+	testCases := []struct {
+		name     string
+		isObject bool
+		limit    int
+	}{
+		{"object", true, maxObjectTagCount},
+		{"bucket", false, maxTagCount},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			tagMap := make(map[string]string, testCase.limit)
+			for i := 0; i < testCase.limit; i++ {
+				tagMap[fmt.Sprintf("key%d", i)] = "value"
+			}
+			tt, err := NewTags(tagMap, testCase.isObject)
+			if err != nil {
+				t.Fatalf("Expected success but failed with %v", err)
+			}
+			if err = tt.Set("key0", "updated"); err != nil {
+				t.Errorf("Expected updating an existing key to succeed but failed with %v", err)
+			}
+			if got := tt.ToMap()["key0"]; got != "updated" {
+				t.Errorf("Expected value %q, got %q", "updated", got)
+			}
+			if tt.Count() != testCase.limit {
+				t.Errorf("Expected count %d, got %d", testCase.limit, tt.Count())
+			}
+			if err = tt.Set("another", "value"); err == nil {
+				t.Error("Expected adding a tag beyond the limit to fail but found success")
+			}
+		})
+	}
+}
+
+func TestTagsJSON(t *testing.T) {
+	// A zero Tags value has no tag set, it must encode as an empty object.
+	data, err := json.Marshal(struct {
+		Tags Tags `json:"tags"`
+	}{})
+	if err != nil {
+		t.Fatalf("Expected success but failed with %v", err)
+	}
+	if string(data) != `{"tags":{}}` {
+		t.Errorf("Expected %s, got %s", `{"tags":{}}`, data)
+	}
+
+	testCases := []struct {
+		data  string
+		count int
+	}{
+		{`{"tags":{"key1":"value1","key2":"value2"}}`, 2},
+		{`{"tags":{}}`, 0},
+		{`{"tags":null}`, 0},
+	}
+
+	for i, testCase := range testCases {
+		t.Run(fmt.Sprintf("Test%d", i), func(t *testing.T) {
+			var v struct {
+				Tags Tags `json:"tags"`
+			}
+			if err := json.Unmarshal([]byte(testCase.data), &v); err != nil {
+				t.Fatalf("Expected success but failed with %v", err)
+			}
+			if v.Tags.Count() != testCase.count {
+				t.Errorf("Expected count %d, got %d", testCase.count, v.Tags.Count())
+			}
+			// Decoded tags must stay usable.
+			if err := v.Tags.Set("another", "value"); err != nil {
+				t.Fatalf("Expected success but failed with %v", err)
+			}
+			if got := v.Tags.ToMap()["another"]; got != "value" {
+				t.Errorf("Expected value %q, got %q", "value", got)
 			}
 		})
 	}

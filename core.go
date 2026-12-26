@@ -19,6 +19,7 @@ package minio
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 
@@ -71,8 +72,27 @@ func (c Core) CopyObjectPart(ctx context.Context, srcBucket, srcObject, destBuck
 
 // PutObject - Upload object. Uploads using single PUT call.
 func (c Core) PutObject(ctx context.Context, bucket, object string, data io.Reader, size int64, md5Base64, sha256Hex string, opts PutObjectOptions) (UploadInfo, error) {
+	// A reader that cannot be rewound is sent as is. Make it report data
+	// past the declared size, instead of net/http's content length
+	// mismatch. This is the same guard putObject applies to its single
+	// PUT path (#2334); Core.PutObject calls putObjectDo directly and
+	// bypassed it.
+	var tooLong *sizeLimitError
+	if _, ok := data.(io.Seeker); !ok && size > 0 {
+		tooLong = &sizeLimitError{errReaderTooLong(size, bucket, object)}
+		data = &sizeLimitReader{reader: data, left: size, tooLong: tooLong}
+	}
 	hookReader := newHook(data, opts.Progress)
-	return c.putObjectDo(ctx, bucket, object, hookReader, md5Base64, sha256Hex, size, opts)
+	info, err := c.putObjectDo(ctx, bucket, object, hookReader, md5Base64, sha256Hex, size, opts)
+	// net/http wraps the error from reading the request body. Hand back
+	// the size error of the sizeLimitReader installed above.
+	if tooLong != nil {
+		var sle *sizeLimitError
+		if errors.As(err, &sle) {
+			err = sle.error
+		}
+	}
+	return info, err
 }
 
 // NewMultipartUpload - Initiates new multipart upload and returns the new uploadID.
@@ -98,6 +118,16 @@ type PutObjectPartOptions struct {
 func (c Core) PutObjectPart(ctx context.Context, bucket, object, uploadID string, partID int,
 	data io.Reader, size int64, opts PutObjectPartOptions,
 ) (ObjectPart, error) {
+	// A reader that cannot be rewound is sent as is. Make it report data
+	// past the declared size, instead of net/http's content length
+	// mismatch. This is the same guard putObject applies to its multipart
+	// stream paths (#2334); Core.PutObjectPart calls uploadPart directly
+	// and bypassed it.
+	var tooLong *sizeLimitError
+	if _, ok := data.(io.Seeker); !ok && size > 0 {
+		tooLong = &sizeLimitError{errReaderTooLong(size, bucket, object)}
+		data = &sizeLimitReader{reader: data, left: size, tooLong: tooLong}
+	}
 	p := uploadPartParams{
 		bucketName:   bucket,
 		objectName:   object,
@@ -112,7 +142,16 @@ func (c Core) PutObjectPart(ctx context.Context, bucket, object, uploadID string
 		customHeader: opts.CustomHeader,
 		trailer:      opts.Trailer,
 	}
-	return c.uploadPart(ctx, p)
+	part, err := c.uploadPart(ctx, p)
+	// net/http wraps the error from reading the request body. Hand back
+	// the size error of the sizeLimitReader installed above.
+	if tooLong != nil {
+		var sle *sizeLimitError
+		if errors.As(err, &sle) {
+			err = sle.error
+		}
+	}
+	return part, err
 }
 
 // ListObjectParts - List uploaded parts of an incomplete upload.x
