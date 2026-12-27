@@ -55,6 +55,13 @@ func TestEqualEventTypeList(t *testing.T) {
 				b: []EventType{ObjectRemovedAll, ObjectAccessedAll},
 			},
 		},
+		{
+			name: "duplicate in a does not mask extra event in b",
+			args: args{
+				a: []EventType{ObjectCreatedAll, ObjectCreatedAll},
+				b: []EventType{ObjectCreatedAll, ObjectRemovedAll},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -96,6 +103,13 @@ func TestEqualFilterRuleList(t *testing.T) {
 			args: args{
 				a: []FilterRule{{Name: "prefix", Value: "prefix1"}, {Name: "suffix", Value: "suffix1"}},
 				b: []FilterRule{{Name: "prefix", Value: "prefix2"}, {Name: "suffix", Value: "suffix1"}},
+			},
+		},
+		{
+			name: "duplicate in a does not mask extra rule in b",
+			args: args{
+				a: []FilterRule{{Name: "prefix", Value: "prefix1"}, {Name: "prefix", Value: "prefix1"}},
+				b: []FilterRule{{Name: "prefix", Value: "prefix1"}, {Name: "suffix", Value: "suffix1"}},
 			},
 		},
 	}
