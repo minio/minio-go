@@ -662,6 +662,10 @@ func (c *Client) ComposeObject(ctx context.Context, dst CopyDestOptions, srcs ..
 	uploadInfo, err := c.completeMultipartUpload(ctx, dst.Bucket, dst.Object, uploadID,
 		completeMultipartUpload{Parts: objParts}, PutObjectOptions{ServerSideEncryption: dst.Encryption})
 	if err != nil {
+		// Clean up the exact upload created above when completion fails, as
+		// PutObject does. This is best effort; if completion succeeded but its
+		// response was lost, aborting the upload ID is harmless.
+		c.abortFailedUpload(ctx, dst.Bucket, dst.Object, uploadID)
 		return UploadInfo{}, err
 	}
 

@@ -598,25 +598,26 @@ func (m requestMetadata) requestError(err error, requestMayHaveBeenSent bool) er
 	return err
 }
 
-// requestMayHaveBeenSent reports whether a failed request could have reached the
-// server. WroteRequest also covers cancellation after dispatch, while errors
-// known to occur before dispatch keep their original text.
-func requestMayHaveBeenSent(err error, wroteRequest bool) bool {
+// requestWasNotSent reports whether a failed request is known to have failed
+// before it could reach the server. WroteRequest is the only positive evidence
+// that a request was dispatched; without it, only errors that cannot occur
+// after a request starts are treated as definitely pre-dispatch. Cancellation
+// stays uncertain because net/http can report a canceled context while the
+// request body is already being written, and custom RoundTrippers are not
+// required to report WroteRequest.
+func requestWasNotSent(err error, wroteRequest bool) bool {
 	if wroteRequest {
-		return true
+		return false
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
 	var dnsErr *net.DNSError
 	if errors.As(err, &dnsErr) {
-		return false
+		return true
 	}
 	var opErr *net.OpError
-	if errors.As(err, &opErr) && opErr.Op == "dial" {
-		return false
-	}
-	return true
+	return errors.As(err, &opErr) && opErr.Op == "dial"
 }
 
 // dumpHTTP - dump HTTP request and response.
@@ -839,11 +840,15 @@ func (c *Client) executeMethod(ctx context.Context, method string, metadata requ
 		// Initiate the request.
 		res, err = c.doWithRetryHint(req, !metadata.noRetryOnRequestError)
 		if err != nil {
-			if !metadata.noRetryOnRequestError && isRequestErrorRetryable(ctx, err) {
+			// Completion requests may only retry when the failure is known to
+			// have happened before dispatch; other requests keep the existing
+			// retry behavior.
+			notSent := metadata.noRetryOnRequestError && requestWasNotSent(err, wroteRequest.Load())
+			if (!metadata.noRetryOnRequestError || notSent) && isRequestErrorRetryable(ctx, err) {
 				// Retry the request
 				continue
 			}
-			return nil, metadata.requestError(err, requestMayHaveBeenSent(err, wroteRequest.Load()))
+			return nil, metadata.requestError(err, !notSent)
 		}
 
 		success := successStatus.Contains(res.StatusCode)

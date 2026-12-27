@@ -397,6 +397,69 @@ func TestCompleteMultipartUploadRequestErrorBeforeDispatch(t *testing.T) {
 	})
 }
 
+func TestCompleteMultipartUploadCanceledByTransport(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var requests atomic.Int32
+	core, err := NewCore("example.com", &Options{
+		Creds:      credentials.NewStaticV4("foo", "foo12345", ""),
+		Region:     "us-east-1",
+		MaxRetries: 3,
+		Transport: completionTestTransport(func(req *http.Request) (*http.Response, error) {
+			requests.Add(1)
+			cancel()
+			return nil, req.Context().Err()
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = core.CompleteMultipartUpload(ctx, "bucket", "object", "upload-id",
+		[]CompletePart{{PartNumber: 1, ETag: "etag"}}, PutObjectOptions{})
+	if err == nil {
+		t.Fatal("CompleteMultipartUpload returned nil error")
+	}
+	if requests.Load() != 1 {
+		t.Errorf("CompleteMultipartUpload sent %d requests, want 1", requests.Load())
+	}
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "may have completed") {
+		t.Fatalf("transport cancellation error = %v, want context.Canceled and completion uncertainty", err)
+	}
+}
+
+func TestCompleteMultipartUploadRetriesBeforeDispatch(t *testing.T) {
+	var requests atomic.Int32
+	core, err := NewCore("example.com", &Options{
+		Creds:      credentials.NewStaticV4("foo", "foo12345", ""),
+		Region:     "us-east-1",
+		MaxRetries: 3,
+		Transport: completionTestTransport(func(req *http.Request) (*http.Response, error) {
+			if requests.Add(1) == 1 {
+				return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Status:     "200 OK",
+				Header:     make(http.Header),
+				Body: io.NopCloser(strings.NewReader(
+					`<CompleteMultipartUploadResult><Bucket>bucket</Bucket><Key>object</Key><ETag>"etag"</ETag></CompleteMultipartUploadResult>`)),
+				Request: req,
+			}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := core.CompleteMultipartUpload(t.Context(), "bucket", "object", "upload-id",
+		[]CompletePart{{PartNumber: 1, ETag: "etag"}}, PutObjectOptions{})
+	if err != nil {
+		t.Fatalf("CompleteMultipartUpload returned error after pre-dispatch retry: %v", err)
+	}
+	if requests.Load() != 2 || info.Bucket != "bucket" || info.ETag != "etag" {
+		t.Fatalf("requests = %d, info = %+v, want 2 requests and completed upload info", requests.Load(), info)
+	}
+}
+
 func TestCompleteMultipartUploadCanceledAfterDispatch(t *testing.T) {
 	sent := make(chan struct{}, 1)
 	release := make(chan struct{})
