@@ -774,18 +774,41 @@ func IsNetworkOrHostDown(err error, expectTimeouts bool) bool {
 
 // newHashReaderWrapper will hash all reads done through r.
 // When r returns io.EOF the done function will be called with the sum.
-func newHashReaderWrapper(r io.Reader, h hash.Hash, done func(hash []byte)) *hashReaderWrapper {
-	return &hashReaderWrapper{
+// The returned reader implements io.Seeker only when r does, so that the
+// retry logic can rewind it for another attempt.
+func newHashReaderWrapper(r io.Reader, h hash.Hash, done func(hash []byte)) io.Reader {
+	wrapper := hashReaderWrapper{
 		r:    r,
 		h:    h,
 		done: done,
 	}
+	if seeker, ok := r.(io.Seeker); ok {
+		return &hashReadSeeker{hashReaderWrapper: wrapper, seeker: seeker}
+	}
+	return &wrapper
 }
 
 type hashReaderWrapper struct {
 	r    io.Reader
 	h    hash.Hash
 	done func(hash []byte)
+}
+
+// hashReadSeeker is a hashReaderWrapper over a reader that can seek.
+type hashReadSeeker struct {
+	hashReaderWrapper
+	seeker io.Seeker
+}
+
+// Seek implements io.Seeker. It resets the hash so the checksum reported by
+// done covers the bytes read after the seek.
+func (h *hashReadSeeker) Seek(offset int64, whence int) (int64, error) {
+	n, err := h.seeker.Seek(offset, whence)
+	if err != nil {
+		return 0, err
+	}
+	h.h.Reset()
+	return n, nil
 }
 
 // Read implements the io.Reader interface.
