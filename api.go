@@ -581,6 +581,12 @@ type requestMetadata struct {
 	trailer          http.Header // (http.Request).Trailer. Requires v4 signature.
 
 	expect200OKWithError bool
+
+	// Set for requests that must not be replayed after a transport error.
+	// CompleteMultipartUpload is the main example: if the server completed
+	// the upload but the response was lost, replaying it returns NoSuchUpload
+	// and hides the real transport failure.
+	noRetryOnRequestError bool
 }
 
 // dumpHTTP - dump HTTP request and response.
@@ -779,7 +785,7 @@ func (c *Client) executeMethod(ctx context.Context, method string, metadata requ
 		// Initiate the request.
 		res, err = c.do(req)
 		if err != nil {
-			if isRequestErrorRetryable(ctx, err) {
+			if !metadata.noRetryOnRequestError && isRequestErrorRetryable(ctx, err) {
 				// Retry the request
 				continue
 			}

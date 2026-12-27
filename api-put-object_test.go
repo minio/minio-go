@@ -234,6 +234,57 @@ func TestCompleteUploadOpts(t *testing.T) {
 	}
 }
 
+// TestCompleteMultipartUploadDoesNotReplayAfterRequestError verifies that a
+// transport error on CompleteMultipartUpload is returned directly instead of
+// replaying the request and surfacing the retry's NoSuchUpload error for an
+// upload the server may already have completed.
+func TestCompleteMultipartUploadDoesNotReplayAfterRequestError(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			hijacker, ok := w.(http.Hijacker)
+			if !ok {
+				http.Error(w, "hijacking not supported", http.StatusInternalServerError)
+				return
+			}
+			conn, _, err := hijacker.Hijack()
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			conn.Close()
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		w.Write([]byte(`<Error><Code>NoSuchUpload</Code><Message>The specified multipart upload does not exist. The upload ID may be invalid, or the upload may have been aborted or completed.</Message><BucketName>bucket</BucketName><Key>object</Key></Error>`))
+	}))
+	t.Cleanup(srv.Close)
+
+	core, err := NewCore(srv.Listener.Addr().String(), &Options{
+		Creds:      credentials.NewStaticV4("foo", "foo12345", ""),
+		Region:     "us-east-1",
+		MaxRetries: 3,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = core.CompleteMultipartUpload(context.Background(), "bucket", "object", "upload-id",
+		[]CompletePart{{PartNumber: 1, ETag: "etag"}}, PutObjectOptions{})
+	if err == nil {
+		t.Fatal("CompleteMultipartUpload() returned nil error, want transport error")
+	}
+	if got := requests.Load(); got != 1 {
+		t.Errorf("CompleteMultipartUpload sent %d requests, want 1", got)
+	}
+	if strings.Contains(err.Error(), "multipart upload does not exist") {
+		t.Errorf("error = %q, want transport error instead of NoSuchUpload from a replay", err)
+	}
+	if !strings.Contains(err.Error(), "may have completed") {
+		t.Errorf("error = %q, want it to state that the upload may have completed", err)
+	}
+}
+
 // errReadFailed is the error a reader returns in place of io.EOF.
 var errReadFailed = errors.New("read failed")
 
