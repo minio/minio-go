@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -283,6 +284,12 @@ func TestCompleteMultipartUploadDoesNotReplayAfterRequestError(t *testing.T) {
 	if !strings.Contains(err.Error(), "may have completed") {
 		t.Errorf("error = %q, want it to state that the upload may have completed", err)
 	}
+	if strings.Contains(err.Error(), "Retry again") {
+		t.Errorf("error = %q, want no retry instruction for multipart completion", err)
+	}
+	if !errors.Is(err, io.EOF) {
+		t.Errorf("error = %v, want it to preserve io.EOF", err)
+	}
 }
 
 type completionTestTransport func(*http.Request) (*http.Response, error)
@@ -328,6 +335,114 @@ func TestCompleteMultipartUploadRequestErrorContext(t *testing.T) {
 				t.Fatalf("transport error: requests = %d, error = %v", requests.Load(), err)
 			}
 		})
+	}
+}
+
+func TestCompleteMultipartUploadRequestErrorBeforeDispatch(t *testing.T) {
+	t.Run("refused dial", func(t *testing.T) {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		address := listener.Addr().String()
+		if err := listener.Close(); err != nil {
+			t.Fatal(err)
+		}
+		core, err := NewCore(address, &Options{
+			Creds:      credentials.NewStaticV4("foo", "foo12345", ""),
+			Region:     "us-east-1",
+			MaxRetries: 3,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		core.bucketLocCache.Set("bucket", "us-east-1")
+
+		_, err = core.CompleteMultipartUpload(t.Context(), "bucket", "object", "upload-id",
+			[]CompletePart{{PartNumber: 1, ETag: "etag"}}, PutObjectOptions{})
+		if err == nil {
+			t.Fatal("CompleteMultipartUpload returned nil error")
+		}
+		if strings.Contains(err.Error(), "may have completed") {
+			t.Fatalf("refused dial error = %v, want no completion uncertainty", err)
+		}
+	})
+
+	t.Run("canceled context", func(t *testing.T) {
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			requests.Add(1)
+		}))
+		t.Cleanup(srv.Close)
+		core, err := NewCore(srv.Listener.Addr().String(), &Options{
+			Creds:      credentials.NewStaticV4("foo", "foo12345", ""),
+			Region:     "us-east-1",
+			MaxRetries: 3,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		core.bucketLocCache.Set("bucket", "us-east-1")
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		_, err = core.CompleteMultipartUpload(ctx, "bucket", "object", "upload-id",
+			[]CompletePart{{PartNumber: 1, ETag: "etag"}}, PutObjectOptions{})
+		if err == nil {
+			t.Fatal("CompleteMultipartUpload returned nil error")
+		}
+		if requests.Load() != 0 || !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "may have completed") {
+			t.Fatalf("canceled completion: requests = %d, error = %v", requests.Load(), err)
+		}
+	})
+}
+
+func TestCompleteMultipartUploadCanceledAfterDispatch(t *testing.T) {
+	sent := make(chan struct{}, 1)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case sent <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(func() {
+		close(release)
+		srv.Close()
+	})
+	core, err := NewCore(srv.Listener.Addr().String(), &Options{
+		Creds:  credentials.NewStaticV4("foo", "foo12345", ""),
+		Region: "us-east-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	core.bucketLocCache.Set("bucket", "us-east-1")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := core.CompleteMultipartUpload(ctx, "bucket", "object", "upload-id",
+			[]CompletePart{{PartNumber: 1, ETag: "etag"}}, PutObjectOptions{})
+		errCh <- err
+	}()
+	select {
+	case <-sent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("completion request was not sent")
+	}
+	cancel()
+	select {
+	case err = <-errCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("CompleteMultipartUpload did not return after cancellation")
+	}
+	if err == nil || !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "may have completed") {
+		t.Fatalf("canceled completion error = %v, want context.Canceled and completion uncertainty", err)
 	}
 }
 

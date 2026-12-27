@@ -589,13 +589,34 @@ type requestMetadata struct {
 	noRetryOnRequestError bool
 }
 
-// requestError wraps uncertain multipart completion errors only after a request
-// has been attempted. Failures while constructing the request remain unchanged.
-func (m requestMetadata) requestError(err error) error {
-	if m.noRetryOnRequestError && ToErrorResponse(err).Code == "" {
+// requestError wraps uncertain multipart completion errors only when the request
+// may have reached the server. Failures before dispatch remain unchanged.
+func (m requestMetadata) requestError(err error, requestMayHaveBeenSent bool) error {
+	if m.noRetryOnRequestError && requestMayHaveBeenSent && ToErrorResponse(err).Code == "" {
 		return fmt.Errorf("multipart upload completion failed; the upload may have completed: %w", err)
 	}
 	return err
+}
+
+// requestMayHaveBeenSent reports whether a failed request could have reached the
+// server. WroteRequest also covers cancellation after dispatch, while errors
+// known to occur before dispatch keep their original text.
+func requestMayHaveBeenSent(err error, wroteRequest bool) bool {
+	if wroteRequest {
+		return true
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return false
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
+		return false
+	}
+	return true
 }
 
 // dumpHTTP - dump HTTP request and response.
@@ -671,6 +692,12 @@ func (c *Client) dumpHTTP(req *http.Request, resp *http.Response, doErr error) e
 
 // do - execute http request.
 func (c *Client) do(req *http.Request) (resp *http.Response, err error) {
+	return c.doWithRetryHint(req, true)
+}
+
+// doWithRetryHint executes an HTTP request. retryHint controls whether a
+// connection closed before the response advises the caller to retry.
+func (c *Client) doWithRetryHint(req *http.Request, retryHint bool) (resp *http.Response, err error) {
 	defer func() {
 		if IsNetworkOrHostDown(err, false) {
 			c.markOffline()
@@ -685,10 +712,17 @@ func (c *Client) do(req *http.Request) (resp *http.Response, err error) {
 		// Handle this specifically for now until future Golang versions fix this issue properly.
 		if urlErr, ok := err.(*url.Error); ok {
 			if strings.Contains(urlErr.Err.Error(), "EOF") {
+				if retryHint {
+					return nil, &url.Error{
+						Op:  urlErr.Op,
+						URL: urlErr.URL,
+						Err: errors.New("Connection closed by foreign host " + urlErr.URL + ". Retry again."),
+					}
+				}
 				return nil, &url.Error{
 					Op:  urlErr.Op,
 					URL: urlErr.URL,
-					Err: errors.New("Connection closed by foreign host " + urlErr.URL + ". Retry again."),
+					Err: fmt.Errorf("Connection closed by foreign host %s: %w", urlErr.URL, urlErr.Err),
 				}
 			}
 		}
@@ -791,14 +825,25 @@ func (c *Client) executeMethod(ctx context.Context, method string, metadata requ
 			return nil, err
 		}
 
+		// Track whether the completion request may have reached the server so
+		// pre-dispatch failures are not reported as uncertain uploads.
+		var wroteRequest atomic.Bool
+		if metadata.noRetryOnRequestError {
+			req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+				WroteRequest: func(httptrace.WroteRequestInfo) {
+					wroteRequest.Store(true)
+				},
+			}))
+		}
+
 		// Initiate the request.
-		res, err = c.do(req)
+		res, err = c.doWithRetryHint(req, !metadata.noRetryOnRequestError)
 		if err != nil {
 			if !metadata.noRetryOnRequestError && isRequestErrorRetryable(ctx, err) {
 				// Retry the request
 				continue
 			}
-			return nil, metadata.requestError(err)
+			return nil, metadata.requestError(err, requestMayHaveBeenSent(err, wroteRequest.Load()))
 		}
 
 		success := successStatus.Contains(res.StatusCode)
@@ -813,7 +858,7 @@ func (c *Client) executeMethod(ctx context.Context, method string, metadata requ
 		// By now, res.Body should be closed
 		closeResponse(res)
 		if err != nil {
-			return nil, metadata.requestError(err)
+			return nil, metadata.requestError(err, true)
 		}
 
 		// Save the body.
