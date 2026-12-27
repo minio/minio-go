@@ -473,22 +473,33 @@ func TestCompleteMultipartUploadRetriesBeforeDispatch(t *testing.T) {
 }
 
 func TestCompleteMultipartUploadMalformedSuccessResponse(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`<CompleteMultipartUploadResult><Bucket>bucket`))
-	}))
-	t.Cleanup(srv.Close)
-	core, err := NewCore(srv.Listener.Addr().String(), &Options{
-		Creds:  credentials.NewStaticV4("foo", "foo12345", ""),
-		Region: "us-east-1",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = core.CompleteMultipartUpload(t.Context(), "bucket", "object", "upload-id",
-		[]CompletePart{{PartNumber: 1, ETag: "etag"}}, PutObjectOptions{})
-	if err == nil || !strings.Contains(err.Error(), "may have completed") {
-		t.Fatalf("malformed success response error = %v, want completion uncertainty", err)
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "truncated xml", body: `<CompleteMultipartUploadResult><Bucket>bucket`},
+		{name: "empty body", body: ""},
+		{name: "non-xml body", body: "not xml"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(srv.Close)
+			core, err := NewCore(srv.Listener.Addr().String(), &Options{
+				Creds:  credentials.NewStaticV4("foo", "foo12345", ""),
+				Region: "us-east-1",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = core.CompleteMultipartUpload(t.Context(), "bucket", "object", "upload-id",
+				[]CompletePart{{PartNumber: 1, ETag: "etag"}}, PutObjectOptions{})
+			if err == nil || !strings.Contains(err.Error(), "may have completed") {
+				t.Fatalf("malformed success response error = %v, want completion uncertainty", err)
+			}
+		})
 	}
 }
 

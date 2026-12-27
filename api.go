@@ -895,6 +895,14 @@ func (c *Client) executeMethod(ctx context.Context, method string, metadata requ
 		errResponse := ToErrorResponse(apiErr)
 		err = errResponse
 
+		// When a successful status carries a body that cannot be decoded, the
+		// fallback error uses the status line as its code. For completion
+		// requests the server may still have committed the upload, so mark the
+		// result uncertain while preserving parsed S3 errors.
+		if metadata.noRetryOnRequestError && success && errResponse.Code == res.Status {
+			err = completionUncertainError(err)
+		}
+
 		// Bucket region if set in error response and the error
 		// code dictates invalid region, we can retry the request
 		// with the new region.
