@@ -285,6 +285,72 @@ func TestCompleteMultipartUploadDoesNotReplayAfterRequestError(t *testing.T) {
 	}
 }
 
+type completionTestTransport func(*http.Request) (*http.Response, error)
+
+func (f completionTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestCompleteMultipartUploadRequestErrorContext(t *testing.T) {
+	requestErr := errors.New("transport failed")
+	for _, offlineClient := range []bool{true, false} {
+		name := "transport"
+		if offlineClient {
+			name = "offline"
+		}
+		t.Run(name, func(t *testing.T) {
+			var requests atomic.Int32
+			core, err := NewCore("example.com", &Options{
+				Creds:      credentials.NewStaticV4("foo", "foo12345", ""),
+				Region:     "us-east-1",
+				MaxRetries: 3,
+				Transport: completionTestTransport(func(*http.Request) (*http.Response, error) {
+					requests.Add(1)
+					return nil, requestErr
+				}),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if offlineClient {
+				atomic.StoreInt32(&core.healthStatus, offline)
+			}
+			_, err = core.CompleteMultipartUpload(t.Context(), "bucket", "object", "upload-id",
+				[]CompletePart{{PartNumber: 1, ETag: "etag"}}, PutObjectOptions{})
+			if err == nil {
+				t.Fatal("CompleteMultipartUpload returned nil error")
+			}
+			if offlineClient {
+				if requests.Load() != 0 || strings.Contains(err.Error(), "may have completed") {
+					t.Fatalf("offline completion: requests = %d, error = %v", requests.Load(), err)
+				}
+			} else if requests.Load() != 1 || !strings.Contains(err.Error(), "may have completed") || !errors.Is(err, requestErr) {
+				t.Fatalf("transport error: requests = %d, error = %v", requests.Load(), err)
+			}
+		})
+	}
+}
+
+func TestCompleteMultipartUploadResponseReadErrorContext(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.Write([]byte("partial"))
+	}))
+	t.Cleanup(srv.Close)
+	core, err := NewCore(srv.Listener.Addr().String(), &Options{
+		Creds:  credentials.NewStaticV4("foo", "foo12345", ""),
+		Region: "us-east-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = core.CompleteMultipartUpload(t.Context(), "bucket", "object", "upload-id",
+		[]CompletePart{{PartNumber: 1, ETag: "etag"}}, PutObjectOptions{})
+	if err == nil || !strings.Contains(err.Error(), "may have completed") || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("response read error = %v, want completion uncertainty and unexpected EOF", err)
+	}
+}
+
 // errReadFailed is the error a reader returns in place of io.EOF.
 var errReadFailed = errors.New("read failed")
 

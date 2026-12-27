@@ -443,11 +443,6 @@ func (c *Client) completeMultipartUpload(ctx context.Context, bucketName, object
 	resp, err := c.executeMethod(ctx, http.MethodPost, reqMetadata)
 	defer closeResponse(resp)
 	if err != nil {
-		if ToErrorResponse(err).Code == "" {
-			// A transport error can arrive after the server has committed
-			// the upload, so the caller must not assume it was aborted.
-			return UploadInfo{}, fmt.Errorf("multipart upload completion failed; the upload may have completed: %w", err)
-		}
 		return UploadInfo{}, err
 	}
 	if resp != nil {

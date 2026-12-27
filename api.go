@@ -589,6 +589,15 @@ type requestMetadata struct {
 	noRetryOnRequestError bool
 }
 
+// requestError wraps uncertain multipart completion errors only after a request
+// has been attempted. Failures while constructing the request remain unchanged.
+func (m requestMetadata) requestError(err error) error {
+	if m.noRetryOnRequestError && ToErrorResponse(err).Code == "" {
+		return fmt.Errorf("multipart upload completion failed; the upload may have completed: %w", err)
+	}
+	return err
+}
+
 // dumpHTTP - dump HTTP request and response.
 func (c *Client) dumpHTTP(req *http.Request, resp *http.Response, doErr error) error {
 	// Starts http dump.
@@ -789,7 +798,7 @@ func (c *Client) executeMethod(ctx context.Context, method string, metadata requ
 				// Retry the request
 				continue
 			}
-			return nil, err
+			return nil, metadata.requestError(err)
 		}
 
 		success := successStatus.Contains(res.StatusCode)
@@ -804,7 +813,7 @@ func (c *Client) executeMethod(ctx context.Context, method string, metadata requ
 		// By now, res.Body should be closed
 		closeResponse(res)
 		if err != nil {
-			return nil, err
+			return nil, metadata.requestError(err)
 		}
 
 		// Save the body.
