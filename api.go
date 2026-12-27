@@ -589,11 +589,17 @@ type requestMetadata struct {
 	noRetryOnRequestError bool
 }
 
+// completionUncertainError reports that the server may have committed the
+// multipart upload even though the client did not receive a valid response.
+func completionUncertainError(err error) error {
+	return fmt.Errorf("multipart upload completion failed; the upload may have completed: %w", err)
+}
+
 // requestError wraps uncertain multipart completion errors only when the request
 // may have reached the server. Failures before dispatch remain unchanged.
 func (m requestMetadata) requestError(err error, requestMayHaveBeenSent bool) error {
 	if m.noRetryOnRequestError && requestMayHaveBeenSent && ToErrorResponse(err).Code == "" {
-		return fmt.Errorf("multipart upload completion failed; the upload may have completed: %w", err)
+		return completionUncertainError(err)
 	}
 	return err
 }
@@ -628,17 +634,22 @@ func (c *Client) dumpHTTP(req *http.Request, resp *http.Response, doErr error) e
 		return err
 	}
 
+	// Dump a detached copy: DumpRequestOut performs a synthetic send that would
+	// otherwise invoke the real request's httptrace WroteRequest hook and make a
+	// pre-dispatch failure look like a dispatched completion.
+	dumpReq := req.Clone(context.Background())
+
 	// Filter out Signature field from Authorization header.
-	origAuth := req.Header.Get("Authorization")
+	origAuth := dumpReq.Header.Get("Authorization")
 	if origAuth != "" {
-		req.Header.Set("Authorization", redactSignature(origAuth))
+		dumpReq.Header.Set("Authorization", redactSignature(origAuth))
 	}
 
 	// Only display request header.
-	if req.Body != nil {
-		req.Body = http.NoBody
+	if dumpReq.Body != nil {
+		dumpReq.Body = http.NoBody
 	}
-	reqTrace, err := httputil.DumpRequestOut(req, false)
+	reqTrace, err := httputil.DumpRequestOut(dumpReq, false)
 	if err != nil {
 		return err
 	}

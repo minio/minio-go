@@ -428,35 +428,67 @@ func TestCompleteMultipartUploadCanceledByTransport(t *testing.T) {
 }
 
 func TestCompleteMultipartUploadRetriesBeforeDispatch(t *testing.T) {
-	var requests atomic.Int32
-	core, err := NewCore("example.com", &Options{
-		Creds:      credentials.NewStaticV4("foo", "foo12345", ""),
-		Region:     "us-east-1",
-		MaxRetries: 3,
-		Transport: completionTestTransport(func(req *http.Request) (*http.Response, error) {
-			if requests.Add(1) == 1 {
-				return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+	for _, trace := range []bool{false, true} {
+		name := "no trace"
+		if trace {
+			name = "trace enabled"
+		}
+		t.Run(name, func(t *testing.T) {
+			var requests atomic.Int32
+			var traceOutput bytes.Buffer
+			core, err := NewCore("example.com", &Options{
+				Creds:      credentials.NewStaticV4("foo", "foo12345", ""),
+				Region:     "us-east-1",
+				MaxRetries: 3,
+				Transport: completionTestTransport(func(req *http.Request) (*http.Response, error) {
+					if requests.Add(1) == 1 {
+						return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+					}
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Status:     "200 OK",
+						Header:     make(http.Header),
+						Body: io.NopCloser(strings.NewReader(
+							`<CompleteMultipartUploadResult><Bucket>bucket</Bucket><Key>object</Key><ETag>"etag"</ETag></CompleteMultipartUploadResult>`)),
+						Request: req,
+					}, nil
+				}),
+			})
+			if err != nil {
+				t.Fatal(err)
 			}
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Status:     "200 OK",
-				Header:     make(http.Header),
-				Body: io.NopCloser(strings.NewReader(
-					`<CompleteMultipartUploadResult><Bucket>bucket</Bucket><Key>object</Key><ETag>"etag"</ETag></CompleteMultipartUploadResult>`)),
-				Request: req,
-			}, nil
-		}),
+			if trace {
+				core.TraceOn(&traceOutput)
+			}
+			info, err := core.CompleteMultipartUpload(t.Context(), "bucket", "object", "upload-id",
+				[]CompletePart{{PartNumber: 1, ETag: "etag"}}, PutObjectOptions{})
+			if err != nil {
+				t.Fatalf("CompleteMultipartUpload returned error after pre-dispatch retry: %v", err)
+			}
+			if requests.Load() != 2 || info.Bucket != "bucket" || info.ETag != "etag" {
+				t.Fatalf("requests = %d, info = %+v, want 2 requests and completed upload info", requests.Load(), info)
+			}
+		})
+	}
+}
+
+func TestCompleteMultipartUploadMalformedSuccessResponse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`<CompleteMultipartUploadResult><Bucket>bucket`))
+	}))
+	t.Cleanup(srv.Close)
+	core, err := NewCore(srv.Listener.Addr().String(), &Options{
+		Creds:  credentials.NewStaticV4("foo", "foo12345", ""),
+		Region: "us-east-1",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	info, err := core.CompleteMultipartUpload(t.Context(), "bucket", "object", "upload-id",
+	_, err = core.CompleteMultipartUpload(t.Context(), "bucket", "object", "upload-id",
 		[]CompletePart{{PartNumber: 1, ETag: "etag"}}, PutObjectOptions{})
-	if err != nil {
-		t.Fatalf("CompleteMultipartUpload returned error after pre-dispatch retry: %v", err)
-	}
-	if requests.Load() != 2 || info.Bucket != "bucket" || info.ETag != "etag" {
-		t.Fatalf("requests = %d, info = %+v, want 2 requests and completed upload info", requests.Load(), info)
+	if err == nil || !strings.Contains(err.Error(), "may have completed") {
+		t.Fatalf("malformed success response error = %v, want completion uncertainty", err)
 	}
 }
 

@@ -204,11 +204,12 @@ type composeTestServer struct {
 	failPart     int
 	failComplete bool
 
-	mu           sync.Mutex
-	copied       int
-	completed    []int
-	aborted      bool
-	uploadHeader http.Header
+	mu              sync.Mutex
+	copied          int
+	completed       []int
+	aborted         bool
+	abortedUploadID string
+	uploadHeader    http.Header
 
 	inflight, maxInflight atomic.Int32
 }
@@ -267,6 +268,7 @@ func (s *composeTestServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodDelete && q.Has("uploadId"):
 		s.mu.Lock()
 		s.aborted = true
+		s.abortedUploadID = q.Get("uploadId")
 		s.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	default:
@@ -298,6 +300,9 @@ func TestComposeObjectCompletionFailureAborts(t *testing.T) {
 	}
 	if !s.aborted {
 		t.Error("expected the multipart upload to be aborted after completion failure")
+	}
+	if s.abortedUploadID != "upload-1" {
+		t.Errorf("aborted upload ID = %q, want upload-1", s.abortedUploadID)
 	}
 	if s.completed != nil {
 		t.Errorf("expected no completed parts, got %v", s.completed)
