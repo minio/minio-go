@@ -911,3 +911,36 @@ func TestRuleWrapperCopyCompleteness(t *testing.T) {
 		}
 	})
 }
+
+// TestFilterMultipleConditionsRejected checks that a Filter setting more than
+// one top-level condition fails to marshal instead of silently keeping only
+// one of them, which would apply the rule to objects the caller excluded.
+func TestFilterMultipleConditionsRejected(t *testing.T) {
+	tag := Tag{Key: "env", Value: "dev"}
+	invalid := map[string]Filter{
+		"prefix and size":     {Prefix: "logs/", ObjectSizeLessThan: 1024},
+		"prefix and tag":      {Prefix: "logs/", Tag: tag},
+		"tag and size":        {Tag: tag, ObjectSizeGreaterThan: 1024},
+		"both sizes":          {ObjectSizeLessThan: 1 << 20, ObjectSizeGreaterThan: 1024},
+		"and with top prefix": {Prefix: "logs/", And: And{Prefix: "logs/", Tags: []Tag{tag}}},
+	}
+	for name, f := range invalid {
+		cfg := Configuration{Rules: []Rule{{ID: "r", Status: "Enabled", Expiration: Expiration{Days: 1}, RuleFilter: f}}}
+		if out, err := xml.Marshal(cfg); err == nil {
+			t.Errorf("%s: expected an error, got %s", name, out)
+		}
+	}
+
+	valid := map[string]Filter{
+		"prefix":   {Prefix: "logs/"},
+		"tag":      {Tag: tag},
+		"size":     {ObjectSizeLessThan: 1024},
+		"combined": {And: And{Prefix: "logs/", ObjectSizeLessThan: 1024}},
+	}
+	for name, f := range valid {
+		cfg := Configuration{Rules: []Rule{{ID: "r", Status: "Enabled", Expiration: Expiration{Days: 1}, RuleFilter: f}}}
+		if _, err := xml.Marshal(cfg); err != nil {
+			t.Errorf("%s: unexpected error: %v", name, err)
+		}
+	}
+}
