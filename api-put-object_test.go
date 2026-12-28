@@ -27,6 +27,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -401,5 +402,194 @@ func TestPutObjectSingleLongerReader(t *testing.T) {
 				t.Errorf("requests = %d, want at most %d", n, tc.started)
 			}
 		})
+	}
+}
+
+// A single PUT that is retried must send the trailing checksum of the body it
+// sends again, not of every byte sent across the attempts.
+func TestPutObjectRetryTrailingChecksum(t *testing.T) {
+	data := bytes.Repeat([]byte("abcdefgh"), 1024)
+	want := ChecksumCRC32C.EncodeToString(data)
+
+	var attempts atomic.Int32
+	sums := make(chan string, 2)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("reading request body: %v", err)
+		}
+		_, trailer, _ := strings.Cut(string(body), ChecksumCRC32C.Key()+":")
+		sum, _, _ := strings.Cut(trailer, "\n")
+		sums <- sum
+		// Refuse the first attempt once its body was read in full.
+		if attempts.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("ETag", `"etag"`)
+	}))
+	defer srv.Close()
+
+	clnt, err := New(srv.Listener.Addr().String(), &Options{
+		Creds:           credentials.NewStaticV4("foo", "foo12345", ""),
+		Region:          "us-east-1",
+		Secure:          true,
+		Transport:       srv.Client().Transport,
+		TrailingHeaders: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = clnt.PutObject(t.Context(), "bucket", "object", bytes.NewReader(data), int64(len(data)),
+		PutObjectOptions{Checksum: ChecksumCRC32C}); err != nil {
+		t.Fatalf("PutObject: %v", err)
+	}
+	if n := attempts.Load(); n != 2 {
+		t.Fatalf("requests = %d, want 2", n)
+	}
+	for i := 1; i <= 2; i++ {
+		if got := <-sums; got != want {
+			t.Errorf("attempt %d sent %s %q, want %q", i, ChecksumCRC32C.Key(), got, want)
+		}
+	}
+}
+
+// heldReader takes the bytes of its first Read, then holds that Read until
+// release is closed.
+type heldReader struct {
+	io.ReadSeeker
+	first          atomic.Bool
+	taken, release chan struct{}
+}
+
+func (r *heldReader) Read(p []byte) (int, error) {
+	n, err := r.ReadSeeker.Read(p)
+	if r.first.CompareAndSwap(false, true) {
+		close(r.taken)
+		<-r.release
+	}
+	return n, err
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A server may answer before it has read the whole body, which leaves the
+// transport reading the body of the refused attempt while the next one starts.
+// Those late bytes must not end up in the checksum of the retry.
+func TestPutObjectRetryChecksumEarlyResponse(t *testing.T) {
+	data := bytes.Repeat([]byte("abcdefgh"), 1024)
+	want := ChecksumCRC32C.EncodeToString(data)
+
+	reader := &heldReader{
+		ReadSeeker: bytes.NewReader(data),
+		taken:      make(chan struct{}),
+		release:    make(chan struct{}),
+	}
+	lateRead := make(chan struct{})
+	var attempts int
+	var body []byte
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		attempts++
+		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody, Request: r}
+		if attempts == 1 {
+			// Refuse the request while its body is still being read.
+			go func() {
+				defer close(lateRead)
+				r.Body.Read(make([]byte, 1024))
+			}()
+			<-reader.taken
+			resp.StatusCode = http.StatusServiceUnavailable
+			return resp, nil
+		}
+		// Let the read of the first attempt finish during the second one.
+		close(reader.release)
+		<-lateRead
+		var err error
+		body, err = io.ReadAll(r.Body)
+		return resp, err
+	})
+
+	clnt, err := New("localhost:9000", &Options{
+		Creds:           credentials.NewStaticV4("foo", "foo12345", ""),
+		Region:          "us-east-1",
+		Secure:          true,
+		Transport:       transport,
+		TrailingHeaders: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = clnt.PutObject(t.Context(), "bucket", "object", reader, int64(len(data)),
+		PutObjectOptions{Checksum: ChecksumCRC32C}); err != nil {
+		t.Fatalf("PutObject: %v", err)
+	}
+	if attempts != 2 {
+		t.Fatalf("requests = %d, want 2", attempts)
+	}
+	if !bytes.Contains(body, data) {
+		t.Error("the retry did not send the whole object")
+	}
+	_, trailer, _ := strings.Cut(string(body), ChecksumCRC32C.Key()+":")
+	if got, _, _ := strings.Cut(trailer, "\n"); got != want {
+		t.Errorf("retry sent %s %q, want %q", ChecksumCRC32C.Key(), got, want)
+	}
+}
+
+// lockedReader makes Read and Seek safe to call from two attempts.
+type lockedReader struct {
+	mu sync.Mutex
+	io.ReadSeeker
+}
+
+func (r *lockedReader) Read(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.ReadSeeker.Read(p)
+}
+
+func (r *lockedReader) Seek(offset int64, whence int) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.ReadSeeker.Seek(offset, whence)
+}
+
+// The body of a refused attempt can reach EOF, which sets its trailer, while
+// the retry is prepared. Run with -race.
+func TestPutObjectRetryTrailerNotShared(t *testing.T) {
+	data := []byte("abcdefgh")
+	done := make(chan struct{})
+	var attempts int
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		attempts++
+		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody, Request: r}
+		if attempts == 1 {
+			go func() {
+				defer close(done)
+				io.Copy(io.Discard, r.Body)
+			}()
+			resp.StatusCode = http.StatusServiceUnavailable
+		}
+		return resp, nil
+	})
+
+	clnt, err := New("localhost:9000", &Options{
+		Creds:           credentials.NewStaticV4("foo", "foo12345", ""),
+		Region:          "us-east-1",
+		Secure:          true,
+		Transport:       transport,
+		TrailingHeaders: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = clnt.PutObject(t.Context(), "bucket", "object", &lockedReader{ReadSeeker: bytes.NewReader(data)}, int64(len(data)),
+		PutObjectOptions{Checksum: ChecksumCRC32C}); err != nil {
+		t.Fatalf("PutObject: %v", err)
+	}
+	<-done
+	if attempts != 2 {
+		t.Fatalf("requests = %d, want 2", attempts)
 	}
 }
