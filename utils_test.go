@@ -729,3 +729,56 @@ func TestQuoteETag(t *testing.T) {
 		}
 	}
 }
+
+// Stripped user metadata named like a header must stay user metadata when
+// passed back through UserMetadataHeaders.
+func TestObjectInfoUserMetadataHeaders(t *testing.T) {
+	header := http.Header{
+		"Etag":                    []string{`"d41d8cd98f00b204e9800998ecf8427e"`},
+		"Content-Length":          []string{"0"},
+		"Content-Type":            []string{"text/plain"},
+		"Last-Modified":           []string{"Mon, 19 Aug 2024 12:00:00 GMT"},
+		"X-Amz-Meta-Content-Type": []string{"application/json"},
+		"X-Amz-Meta-X-Amz-Foo":    []string{"bar"},
+		"X-Amz-Meta-Owner":        []string{"alice"},
+	}
+	want := map[string]string{
+		"X-Amz-Meta-Content-Type": "application/json",
+		"X-Amz-Meta-X-Amz-Foo":    "bar",
+		"X-Amz-Meta-Owner":        "alice",
+	}
+
+	statInfo, err := ToObjectInfo("bucket", "object", header)
+	if err != nil {
+		t.Fatalf("ToObjectInfo() error = %v", err)
+	}
+	listInfo := ObjectInfo{
+		UserMetadata: StringMap{
+			"content-type":            "text/plain",
+			"X-Amz-Meta-Content-Type": "application/json",
+			"X-Amz-Meta-X-Amz-Foo":    "bar",
+			"X-Amz-Meta-Owner":        "alice",
+		},
+	}
+	listInfo.UserMetadataStripped = stripUserMetadata(listInfo.UserMetadata)
+
+	for name, info := range map[string]ObjectInfo{"stat": statInfo, "list": listInfo} {
+		got := info.UserMetadataHeaders()
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: UserMetadataHeaders() = %v, want %v", name, got, want)
+		}
+		h := PutObjectOptions{UserMetadata: got}.Header()
+		if ct := h.Get("Content-Type"); ct == "application/json" {
+			t.Errorf("%s: user metadata sent as Content-Type %q", name, ct)
+		}
+		for k, v := range want {
+			if h.Get(k) != v {
+				t.Errorf("%s: header %s = %q, want %q", name, k, h.Get(k), v)
+			}
+		}
+	}
+
+	if got := (ObjectInfo{Metadata: http.Header{}}).UserMetadataHeaders(); got != nil {
+		t.Errorf("no user metadata: got %v, want nil", got)
+	}
+}

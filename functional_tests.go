@@ -12849,6 +12849,88 @@ func testUserMetadataCopyingV2() {
 	testUserMetadataCopyingWrapper(c)
 }
 
+// Copying with StatObject's metadata passed back through
+// UserMetadataHeaders keeps user metadata named like a header as user
+// metadata, rather than sending it as that header.
+func testCopyObjectUserMetadataHeaders() {
+	// initialize logging params
+	startTime := time.Now()
+	testName := getFuncName()
+	function := "CopyObject(destination, source)"
+	args := map[string]interface{}{}
+
+	c, err := NewClient(ClientConfig{})
+	if err != nil {
+		logError(testName, function, args, startTime, "", "MinIO client object creation failed", err)
+		return
+	}
+
+	bucketName := randString(60, rand.NewSource(time.Now().UnixNano()), "minio-go-test-")
+	args["bucketName"] = bucketName
+	err = c.MakeBucket(context.Background(), bucketName, minio.MakeBucketOptions{Region: "us-east-1"})
+	if err != nil {
+		logError(testName, function, args, startTime, "", "MakeBucket failed", err)
+		return
+	}
+	defer cleanupBucket(bucketName, c)
+
+	userMeta := map[string]string{
+		"X-Amz-Meta-Content-Type":  "application/json",
+		"X-Amz-Meta-Cache-Control": "no-cache",
+		"X-Amz-Meta-Owner":         "alice",
+	}
+	buf := []byte("hello")
+	_, err = c.PutObject(context.Background(), bucketName, "src", bytes.NewReader(buf), int64(len(buf)),
+		minio.PutObjectOptions{ContentType: "text/plain", UserMetadata: userMeta})
+	if err != nil {
+		logError(testName, function, args, startTime, "", "PutObject failed", err)
+		return
+	}
+
+	info, err := c.StatObject(context.Background(), bucketName, "src", minio.StatObjectOptions{})
+	if err != nil {
+		logError(testName, function, args, startTime, "", "StatObject failed", err)
+		return
+	}
+
+	dst := minio.CopyDestOptions{
+		Bucket:          bucketName,
+		Object:          "dst",
+		ContentType:     info.ContentType,
+		ReplaceMetadata: true,
+		UserMetadata:    info.UserMetadataHeaders(),
+	}
+	src := minio.CopySrcOptions{Bucket: bucketName, Object: "src"}
+	args["destination"] = dst
+	args["source"] = src
+	if _, err = c.CopyObject(context.Background(), dst, src); err != nil {
+		logError(testName, function, args, startTime, "", "CopyObject failed", err)
+		return
+	}
+
+	dstInfo, err := c.StatObject(context.Background(), bucketName, "dst", minio.StatObjectOptions{})
+	if err != nil {
+		logError(testName, function, args, startTime, "", "StatObject failed", err)
+		return
+	}
+	if dstInfo.ContentType != "text/plain" {
+		logError(testName, function, args, startTime, "", fmt.Sprintf("Content-Type = %q, want %q", dstInfo.ContentType, "text/plain"), nil)
+		return
+	}
+	if got := dstInfo.Metadata.Get("Cache-Control"); got != "" {
+		logError(testName, function, args, startTime, "", fmt.Sprintf("Cache-Control = %q, want none", got), nil)
+		return
+	}
+	for k, v := range userMeta {
+		if got := dstInfo.Metadata.Get(k); got != v {
+			logError(testName, function, args, startTime, "", fmt.Sprintf("%s = %q, want %q", k, got, v), nil)
+			return
+		}
+	}
+
+	logSuccess(testName, function, args, startTime)
+}
+
 func testStorageClassMetadataPutObject() {
 	// initialize logging params
 	startTime := time.Now()
@@ -16204,6 +16286,7 @@ func main() {
 		testComposeObjectErrorCases()
 		testCompose10KSources()
 		testUserMetadataCopying()
+		testCopyObjectUserMetadataHeaders()
 		testBucketNotification()
 		testFunctional()
 		testGetObjectModified()
