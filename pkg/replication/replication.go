@@ -291,7 +291,10 @@ func (c *Config) EditRule(opts Options) error {
 		if prefix != opts.Prefix {
 			prefix = opts.Prefix
 		}
-		tags := []Tag{newRule.Filter.Tag}
+		var tags []Tag
+		if !newRule.Filter.Tag.IsEmpty() {
+			tags = []Tag{newRule.Filter.Tag}
+		}
 		if len(newRule.Filter.And.Tags) != 0 {
 			tags = newRule.Filter.And.Tags
 		}
