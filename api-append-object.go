@@ -207,36 +207,53 @@ func (c *Client) AppendObject(ctx context.Context, bucketName, objectName string
 	opts.setChecksumParams(oinfo)   // set the appropriate checksum params based on the existing object checksum metadata.
 	opts.setWriteOffset(oinfo.Size) // First append must set the current object size as the offset.
 
-	if opts.ChunkSize > 0 {
+	// A size of zero is a single empty append, there is nothing to split.
+	if opts.ChunkSize > 0 && objectSize != 0 {
 		finalObjSize := int64(-1)
 		if objectSize > 0 {
-			finalObjSize = info.Size + objectSize
+			finalObjSize = objectSize
 		}
 		totalPartsCount, partSize, lastPartSize, err := c.optimalPartInfo(finalObjSize, opts.ChunkSize)
 		if err != nil {
 			return UploadInfo{}, err
 		}
-		buf := make([]byte, partSize)
-		var partNumber int
-		for partNumber = 1; partNumber <= totalPartsCount; partNumber++ {
-			// Proceed to upload the part.
-			if partNumber == totalPartsCount {
-				partSize = lastPartSize
+		// With an unknown size, read until the reader is exhausted and leave
+		// any limit on the number of appends to the server.
+		unknownSize := finalObjSize < 0
+		buf := bytes.NewBuffer(make([]byte, 0, partSize+bytes.MinRead))
+		var appended UploadInfo
+		for partNumber, done := 1, false; !done; partNumber++ {
+			if !unknownSize && partNumber == totalPartsCount {
+				partSize, done = lastPartSize, true
 			}
-			n, err := readFull(reader, buf)
+			// Unlike readFull, ReadFrom tells a reader that ended apart from
+			// one that failed with io.ErrUnexpectedEOF.
+			buf.Reset()
+			n, err := buf.ReadFrom(io.LimitReader(reader, partSize))
 			if err != nil {
-				return info, err
+				return UploadInfo{}, err
 			}
-			if n != int(partSize) {
-				return info, io.ErrUnexpectedEOF
+			switch {
+			case unknownSize && n == 0 && partNumber > 1:
+				return appended, nil
+			case unknownSize && n < partSize:
+				done = true
+			case n < partSize:
+				return UploadInfo{}, io.ErrUnexpectedEOF
+			case !unknownSize && done:
+				// Fail before the append that would complete the object.
+				if err := errIfLonger(reader, errReaderTooLong(objectSize, bucketName, objectName)); err != nil {
+					return UploadInfo{}, err
+				}
 			}
-			rd := newHook(bytes.NewReader(buf[:n]), opts.Progress)
-			uinfo, err := c.appendObjectDo(ctx, bucketName, objectName, rd, partSize, opts)
+			rd := newHook(bytes.NewReader(buf.Bytes()), opts.Progress)
+			appended, err = c.appendObjectDo(ctx, bucketName, objectName, rd, n, opts)
 			if err != nil {
-				return info, err
+				return UploadInfo{}, err
 			}
-			opts.setWriteOffset(uinfo.Size)
+			opts.setWriteOffset(appended.Size)
 		}
+		return appended, nil
 	}
 
 	rd := newHook(reader, opts.Progress)

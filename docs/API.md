@@ -483,10 +483,11 @@ if err != nil {
 
 ```go
 opt := minio.AppendObjectOptions{}
-info, err := minio.AppendObject(context.Background(), "my-bucket-name", "my-object-name", my_progress_reader, size, opt)
+info, err := minioClient.AppendObject(context.Background(), "my-bucket-name", "my-object-name", my_progress_reader, size, opt)
 if err != nil {
 	log.Fatalln(err)
 }
+fmt.Println("Successfully appended to object: ", info)
 ```
 
 <a name="GetObject"></a>
@@ -764,7 +765,7 @@ dstOpts := minio.CopyDestOptions{
 }
 
 // Copy object call
-_, err = minioClient.CopyObject(context.Background(), dstOpts, srcOpts)
+uploadInfo, err := minioClient.CopyObject(context.Background(), dstOpts, srcOpts)
 if err != nil {
 	fmt.Println(err)
 	return
@@ -838,14 +839,14 @@ src3Opts := minio.CopySrcOptions{
 sseDst := encrypt.DefaultPBKDF([]byte("new-password"), []byte("new-salt"))
 
 // Create destination info
-dstOpts := CopyDestOptions{
+dstOpts := minio.CopyDestOptions{
 	Bucket:     "bucket",
 	Object:     "object",
 	Encryption: sseDst,
 }
 
 // Compose object call by concatenating multiple source files.
-uploadInfo, err := minioClient.ComposeObject(context.Background(), dst, srcs...)
+uploadInfo, err := minioClient.ComposeObject(context.Background(), dstOpts, src1Opts, src2Opts, src3Opts)
 if err != nil {
 	fmt.Println(err)
 	return
@@ -1017,7 +1018,7 @@ objectsCh := make(chan minio.ObjectInfo)
 go func() {
 	defer close(objectsCh)
 	// List all objects from a bucket-name with a matching prefix.
-	for object := range minioClient.ListObjects(context.Background(), "my-bucketname", "my-prefixname", true, nil) {
+	for object := range minioClient.ListObjects(context.Background(), "my-bucketname", minio.ListObjectsOptions{Prefix: "my-prefixname", Recursive: true}) {
 		if object.Err != nil {
 			log.Fatalln(object.Err)
 		}
@@ -1130,8 +1131,33 @@ removeOpts := minio.RemoveObjectsOptions{
 	GovernanceBypass: true,
 }
 
-for err := range minioClient.RemoveObjectsWithIter(context.Background(), "my-bucketname", minioClient.ListObjectsIter(context.Background(), "my-bucketname", opts), removeOpts) {
-	fmt.Printf("Error detected during deletion: %v\n", err)
+// Pass the listed objects on, and stop at the first listing error.
+var listErr error
+objects := func(yield func(minio.ObjectInfo) bool) {
+	for object := range minioClient.ListObjectsIter(context.Background(), "my-bucketname", opts) {
+		if object.Err != nil {
+			listErr = object.Err
+			return
+		}
+		if !yield(object) {
+			return
+		}
+	}
+}
+
+results, err := minioClient.RemoveObjectsWithIter(context.Background(), "my-bucketname", objects, removeOpts)
+if err != nil {
+	log.Fatalln(err)
+}
+
+for result := range results {
+	if result.Err != nil {
+		fmt.Printf("Error detected during deletion: %v\n", result.Err)
+	}
+}
+
+if listErr != nil {
+	log.Fatalln("Error detected during listing:", listErr)
 }
 ```
 
@@ -1195,7 +1221,7 @@ if err != nil {
 
 <a name="GetObjectLegalHold"></a>
 
-### GetObjectLegalHold(ctx context.Context, bucketName, objectName, versionID string) (status \*LegalHoldStatus, err error)
+### GetObjectLegalHold(ctx context.Context, bucketName, objectName string, opts GetObjectLegalHoldOptions) (status \*LegalHoldStatus, err error)
 
 Returns legal-hold status on a given object.
 
@@ -1210,11 +1236,12 @@ Returns legal-hold status on a given object.
 
 ```go
 opts := minio.GetObjectLegalHoldOptions{}
-err = minioClient.GetObjectLegalHold(context.Background(), "mybucket", "myobject", opts)
+status, err := minioClient.GetObjectLegalHold(context.Background(), "mybucket", "myobject", opts)
 if err != nil {
 	fmt.Println(err)
 	return
 }
+fmt.Println("Legal hold status:", status)
 ```
 
 <a name="SelectObjectContent"></a>
@@ -1282,17 +1309,18 @@ set new object Tags to the given object, replaces/overwrites any existing tags.
 
 **Parameters**
 
-| Param        | Type              | Description                                         |
-| :----------- | :---------------- | :-------------------------------------------------- |
-| `ctx`        | _context.Context_ | Custom context for timeout/cancellation of the call |
-| `bucketName` | _string_          | Name of the bucket                                  |
-| `objectName` | _string_          | Name of the object                                  |
-| `objectTags` | \*_tags.Tags_     | Map with Object Tag's Key and Value                 |
+| Param        | Type                            | Description                                         |
+| :----------- | :------------------------------ | :-------------------------------------------------- |
+| `ctx`        | _context.Context_               | Custom context for timeout/cancellation of the call |
+| `bucketName` | _string_                        | Name of the bucket                                  |
+| `objectName` | _string_                        | Name of the object                                  |
+| `objectTags` | \*_tags.Tags_                   | Map with Object Tag's Key and Value                 |
+| `opts`       | _minio.PutObjectTaggingOptions_ | Allows user to set options like version id          |
 
 **Example**
 
 ```go
-err = minioClient.PutObjectTagging(context.Background(), bucketName, objectName, objectTags)
+err = minioClient.PutObjectTagging(context.Background(), bucketName, objectName, objectTags, minio.PutObjectTaggingOptions{})
 if err != nil {
 	fmt.Println(err)
 	return
@@ -1301,22 +1329,23 @@ if err != nil {
 
 <a name="GetObjectTagging"></a>
 
-### GetObjectTagging(ctx context.Context, bucketName, objectName string) (\*tags.Tags, error)
+### GetObjectTagging(ctx context.Context, bucketName, objectName string, opts GetObjectTaggingOptions) (\*tags.Tags, error)
 
 Fetch Object Tags from the given object
 
 **Parameters**
 
-| Param        | Type              | Description                                         |
-| :----------- | :---------------- | :-------------------------------------------------- |
-| `ctx`        | _context.Context_ | Custom context for timeout/cancellation of the call |
-| `bucketName` | _string_          | Name of the bucket                                  |
-| `objectName` | _string_          | Name of the object                                  |
+| Param        | Type                            | Description                                         |
+| :----------- | :------------------------------ | :-------------------------------------------------- |
+| `ctx`        | _context.Context_               | Custom context for timeout/cancellation of the call |
+| `bucketName` | _string_                        | Name of the bucket                                  |
+| `objectName` | _string_                        | Name of the object                                  |
+| `opts`       | _minio.GetObjectTaggingOptions_ | Allows user to set options like version id          |
 
 **Example**
 
 ```go
-tags, err = minioClient.GetObjectTagging(context.Background(), bucketName, objectName)
+tags, err := minioClient.GetObjectTagging(context.Background(), bucketName, objectName, minio.GetObjectTaggingOptions{})
 if err != nil {
 	fmt.Println(err)
 	return
@@ -1326,22 +1355,23 @@ fmt.Printf("Fetched Tags: %s", tags)
 
 <a name="RemoveObjectTagging"></a>
 
-### RemoveObjectTagging(ctx context.Context, bucketName, objectName string) error
+### RemoveObjectTagging(ctx context.Context, bucketName, objectName string, opts RemoveObjectTaggingOptions) error
 
 Remove Object Tags from the given object
 
 **Parameters**
 
-| Param        | Type              | Description                                         |
-| :----------- | :---------------- | :-------------------------------------------------- |
-| `ctx`        | _context.Context_ | Custom context for timeout/cancellation of the call |
-| `bucketName` | _string_          | Name of the bucket                                  |
-| `objectName` | _string_          | Name of the object                                  |
+| Param        | Type                               | Description                                         |
+| :----------- | :--------------------------------- | :-------------------------------------------------- |
+| `ctx`        | _context.Context_                  | Custom context for timeout/cancellation of the call |
+| `bucketName` | _string_                           | Name of the bucket                                  |
+| `objectName` | _string_                           | Name of the object                                  |
+| `opts`       | _minio.RemoveObjectTaggingOptions_ | Allows user to set options like version id          |
 
 **Example**
 
 ```go
-err = minioClient.RemoveObjectTagging(context.Background(), bucketName, objectName)
+err = minioClient.RemoveObjectTagging(context.Background(), bucketName, objectName, minio.RemoveObjectTaggingOptions{})
 if err != nil {
 	fmt.Println(err)
 	return
@@ -1524,9 +1554,9 @@ objectAttributes, err := c.GetObjectAttributes(
 	"your-bucket",
 	"your-object",
 	minio.ObjectAttributesOptions{
-		VersionID:      "object-version-id",
-		NextPartMarker: 0,
-		MaxParts:       100,
+		VersionID:        "object-version-id",
+		PartNumberMarker: 0,
+		MaxParts:         100,
 	})
 
 if err != nil {
@@ -1822,7 +1852,7 @@ Set a new bucket notification on a bucket.
 queueArn := notification.NewArn("aws", "sqs", "us-east-1", "804605494417", "PhotoUpdate")
 
 queueConfig := notification.NewConfig(queueArn)
-queueConfig.AddEvents(minio.ObjectCreatedAll, minio.ObjectRemovedAll)
+queueConfig.AddEvents(notification.ObjectCreatedAll, notification.ObjectRemovedAll)
 queueConfig.AddFilterPrefix("photos/")
 queueConfig.AddFilterSuffix(".jpg")
 
@@ -2160,9 +2190,9 @@ Set object lock configuration in given bucket. mode, validity and unit are eithe
 **Example**
 
 ```go
-mode := Governance
+mode := minio.Governance
 validity := uint(30)
-unit := Days
+unit := minio.Days
 
 err = minioClient.SetObjectLockConfig(context.Background(), "my-bucketname", &mode, &validity, &unit)
 if err != nil {
@@ -2761,10 +2791,10 @@ Set CORS (Cross-Origin Resource Sharing) configuration on a bucket.
 // Create CORS configuration
 corsConfig := &cors.Config{
 	CORSRules: []cors.Rule{{
-		AllowedHeaders: []string{"*"},
-		AllowedMethods: []string{"PUT", "GET", "DELETE"},
-		AllowedOrigins: []string{"*"},
-		MaxAgeSeconds:  3000,
+		AllowedHeader: []string{"*"},
+		AllowedMethod: []string{"PUT", "GET", "DELETE"},
+		AllowedOrigin: []string{"*"},
+		MaxAgeSeconds: 3000,
 	}},
 }
 
@@ -3138,7 +3168,7 @@ The `InventoryJobStatus` struct contains comprehensive job information:
 | `MatchedCount`      | uint64        | Total objects matched by filters                                |
 | `RecordsWritten`    | uint64        | Number of records written to output files                       |
 | `OutputFilesCount`  | uint64        | Number of output files created                                  |
-| `ExecutionTime`     | time.Duration | Total execution time                                            |
+| `ExecutionTime`     | string        | Total execution time                                            |
 | `NumStarts`         | uint64        | Number of times job has started                                 |
 | `NumErrors`         | uint64        | Total errors encountered                                        |
 | `NumLockLosses`     | uint64        | Number of distributed lock losses                               |
@@ -3161,7 +3191,7 @@ fmt.Printf("Output: %d records in %d files\n", status.RecordsWritten, status.Out
 
 if !status.StartTime.IsZero() {
 	fmt.Printf("Started: %s\n", status.StartTime)
-	if status.ExecutionTime > 0 {
+	if status.ExecutionTime != "" {
 		fmt.Printf("Execution time: %s\n", status.ExecutionTime)
 	}
 }
