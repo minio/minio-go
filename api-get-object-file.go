@@ -22,9 +22,40 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/minio/minio-go/v7/pkg/s3utils"
 )
+
+var (
+	downloadPartsMu  sync.Mutex
+	downloadPartDirs = make(map[string]map[os.FileInfo]struct{})
+)
+
+func reserveDownloadPart(name string, dir os.FileInfo) func() {
+	downloadPartsMu.Lock()
+	defer downloadPartsMu.Unlock()
+
+	dirs := downloadPartDirs[name]
+	for other := range dirs {
+		if os.SameFile(dir, other) {
+			return nil
+		}
+	}
+	if dirs == nil {
+		dirs = make(map[os.FileInfo]struct{})
+		downloadPartDirs[name] = dirs
+	}
+	dirs[dir] = struct{}{}
+	return func() {
+		downloadPartsMu.Lock()
+		defer downloadPartsMu.Unlock()
+		delete(dirs, dir)
+		if len(dirs) == 0 {
+			delete(downloadPartDirs, name)
+		}
+	}
+}
 
 // FGetObject - download contents of an object to a local file.
 // The options can be used to specify the GET request further.
@@ -68,11 +99,21 @@ func (c *Client) FGetObject(ctx context.Context, bucketName, objectName, filePat
 		return err
 	}
 
-	// Write to a temporary file "fileName.part.minio" before saving.
-	filePartPath := filepath.Join(filepath.Dir(filePath), sum256Hex([]byte(filepath.Base(filePath)+objectStat.ETag))+".part.minio")
-
-	// If exists, open in append mode. If not create it as a part file.
-	filePart, err := os.OpenFile(filePartPath, os.O_CREATE|os.O_APPEND|os.O_RDWR, 0o600)
+	dir := filepath.Dir(filePath)
+	dirInfo, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	name := sum256Hex([]byte(filepath.Base(filePath)+objectStat.ETag)) + ".part.minio"
+	releasePart := reserveDownloadPart(name, dirInfo)
+	privatePart := releasePart == nil
+	var filePart *os.File
+	if privatePart {
+		filePart, err = os.CreateTemp(dir, "*.part.minio")
+	} else {
+		defer releasePart()
+		filePart, err = os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_APPEND|os.O_RDWR, 0o600)
+	}
 	if err != nil {
 		return err
 	}
@@ -84,7 +125,7 @@ func (c *Client) FGetObject(ctx context.Context, bucketName, objectName, filePat
 	defer func() {
 		if closeAndRemove {
 			_ = filePart.Close()
-			_ = os.Remove(filePartPath)
+			_ = os.Remove(filePart.Name())
 		}
 	}()
 
@@ -135,15 +176,11 @@ func (c *Client) FGetObject(ctx context.Context, bucketName, objectName, filePat
 
 	// Close the file before rename, this is specifically needed for Windows users.
 	closeAndRemove = false
-	if err = filePart.Close(); err != nil {
-		return err
+	if err = filePart.Close(); err == nil {
+		err = os.Rename(filePart.Name(), filePath)
 	}
-
-	// Safely completed. Now commit by renaming to actual filename.
-	if err = os.Rename(filePartPath, filePath); err != nil {
-		return err
+	if err != nil && privatePart {
+		_ = os.Remove(filePart.Name())
 	}
-
-	// Return.
-	return nil
+	return err
 }
