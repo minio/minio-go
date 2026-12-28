@@ -166,8 +166,12 @@ func TestPutObjectMultipartRetriesPartWithTrailingHeaders(t *testing.T) {
 
 	const partSize = 5 << 20
 	data := make([]byte, 11<<20) // 5, 5 and 1 MiB parts
+	// Deterministic fill whose period is longer than one part, so no two parts are
+	// identical: a retry that resends the wrong part then fails the checks.
+	seed := uint32(1)
 	for i := range data {
-		data[i] = byte(i)
+		seed = seed*1664525 + 1013904223
+		data[i] = byte(seed >> 24)
 	}
 	if _, err := clnt.PutObject(context.Background(), "bucket", "object",
 		bytes.NewReader(data), int64(len(data)), PutObjectOptions{PartSize: partSize}); err != nil {
