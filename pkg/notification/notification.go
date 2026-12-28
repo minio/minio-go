@@ -204,7 +204,7 @@ func EqualEventTypeList(a, b []EventType) bool {
 		setB.Add(string(i))
 	}
 
-	return setA.Difference(setB).IsEmpty()
+	return setA.Equals(setB)
 }
 
 // EqualFilterRuleList tells whether a and b contain the same filters
@@ -223,7 +223,7 @@ func EqualFilterRuleList(a, b []FilterRule) bool {
 		setB.Add(fmt.Sprintf("%s-%s", i.Name, i.Value))
 	}
 
-	return setA.Difference(setB).IsEmpty()
+	return setA.Equals(setB)
 }
 
 // Equal returns whether this `Config` is equal to another defined by the passed parameters
