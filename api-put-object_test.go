@@ -234,6 +234,68 @@ func TestCompleteUploadOpts(t *testing.T) {
 	}
 }
 
+// TestPutObjectMultipartCompletePreconditions checks that a multipart
+// PutObject sends the If-Match and If-None-Match preconditions on
+// CompleteMultipartUpload. S3 evaluates them when the upload completes
+// (it does not take them on CreateMultipartUpload) and MinIO checks them
+// on completion as well, so leaving them out writes the object
+// unconditionally.
+func TestPutObjectMultipartCompletePreconditions(t *testing.T) {
+	var completeHeader atomic.Pointer[http.Header]
+	clnt := newTestStatClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Query().Has("uploads"):
+			w.Write([]byte(`<InitiateMultipartUploadResult><UploadId>id</UploadId></InitiateMultipartUploadResult>`))
+		case r.Method == http.MethodPut:
+			io.Copy(io.Discard, r.Body)
+			w.Header().Set("ETag", `"etag"`)
+		case r.Method == http.MethodPost:
+			h := r.Header.Clone()
+			completeHeader.Store(&h)
+			w.Write([]byte(`<CompleteMultipartUploadResult><Bucket>bucket</Bucket></CompleteMultipartUploadResult>`))
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+
+	const size = 6 << 20 // two parts of 5 MiB and 1 MiB
+	for _, tc := range []struct {
+		name   string
+		set    func(*PutObjectOptions)
+		header string
+		want   string
+	}{
+		{"If-None-Match", func(o *PutObjectOptions) { o.SetMatchETagExcept("*") }, "If-None-Match", "*"},
+		{"If-Match", func(o *PutObjectOptions) { o.SetMatchETag("etag") }, "If-Match", `"etag"`},
+	} {
+		for _, rc := range []struct {
+			name   string
+			reader func() io.Reader
+			size   int64
+		}{
+			{"ReaderAt", func() io.Reader { return bytes.NewReader(make([]byte, size)) }, size},
+			{"stream", func() io.Reader { return struct{ io.Reader }{bytes.NewReader(make([]byte, size))} }, size},
+			{"unknown size", func() io.Reader { return struct{ io.Reader }{bytes.NewReader(make([]byte, size))} }, -1},
+		} {
+			t.Run(tc.name+"/"+rc.name, func(t *testing.T) {
+				completeHeader.Store(nil)
+				opts := PutObjectOptions{PartSize: 5 << 20}
+				tc.set(&opts)
+				if _, err := clnt.PutObject(t.Context(), "bucket", "object", rc.reader(), rc.size, opts); err != nil {
+					t.Fatal(err)
+				}
+				h := completeHeader.Load()
+				if h == nil {
+					t.Fatal("no CompleteMultipartUpload request was sent")
+				}
+				if got := h.Get(tc.header); got != tc.want {
+					t.Errorf("CompleteMultipartUpload %s = %q, want %q", tc.header, got, tc.want)
+				}
+			})
+		}
+	}
+}
+
 // errReadFailed is the error a reader returns in place of io.EOF.
 var errReadFailed = errors.New("read failed")
 
