@@ -433,6 +433,10 @@ func (c *Client) completeMultipartUpload(ctx context.Context, bucketName, object
 		contentSHA256Hex:     sum256Hex(completeMultipartUploadBytes),
 		customHeader:         headers,
 		expect200OKWithError: true,
+
+		// Replaying this request after a transport error can turn a completed
+		// upload into a misleading NoSuchUpload error from the retry.
+		noRetryOnRequestError: true,
 	}
 
 	// Execute POST to complete multipart upload for an objectName.
@@ -457,8 +461,9 @@ func (c *Client) completeMultipartUpload(ctx context.Context, bucketName, object
 	completeMultipartUploadResult := completeMultipartUploadResult{}
 	err = xmlDecoder(bytes.NewReader(b), &completeMultipartUploadResult)
 	if err != nil {
-		// xml parsing failure due to presence an ill-formed xml fragment
-		return UploadInfo{}, err
+		// The server answered 200, so the upload may already be committed even
+		// though the response body cannot be parsed.
+		return UploadInfo{}, completionUncertainError(err)
 	} else if completeMultipartUploadResult.Bucket == "" {
 		// xml's Decode method ignores well-formed xml that don't apply to the type of value supplied.
 		// In this case, it would leave completeMultipartUploadResult with the corresponding zero-values
@@ -468,8 +473,9 @@ func (c *Client) completeMultipartUpload(ctx context.Context, bucketName, object
 		completeMultipartUploadErr := ErrorResponse{}
 		err = xmlDecoder(bytes.NewReader(b), &completeMultipartUploadErr)
 		if err != nil {
-			// xml parsing failure due to presence an ill-formed xml fragment
-			return UploadInfo{}, err
+			// The server answered 200, so the upload may already be committed
+			// even though the response body cannot be parsed.
+			return UploadInfo{}, completionUncertainError(err)
 		}
 		return UploadInfo{}, completeMultipartUploadErr
 	}

@@ -581,6 +581,49 @@ type requestMetadata struct {
 	trailer          http.Header // (http.Request).Trailer. Requires v4 signature.
 
 	expect200OKWithError bool
+
+	// Set for requests that must not be replayed after a transport error.
+	// CompleteMultipartUpload is the main example: if the server completed
+	// the upload but the response was lost, replaying it returns NoSuchUpload
+	// and hides the real transport failure.
+	noRetryOnRequestError bool
+}
+
+// completionUncertainError reports that the server may have committed the
+// multipart upload even though the client did not receive a valid response.
+func completionUncertainError(err error) error {
+	return fmt.Errorf("multipart upload completion failed; the upload may have completed: %w", err)
+}
+
+// requestError wraps uncertain multipart completion errors only when the request
+// may have reached the server. Failures before dispatch remain unchanged.
+func (m requestMetadata) requestError(err error, requestMayHaveBeenSent bool) error {
+	if m.noRetryOnRequestError && requestMayHaveBeenSent && ToErrorResponse(err).Code == "" {
+		return completionUncertainError(err)
+	}
+	return err
+}
+
+// requestWasNotSent reports whether a failed request is known to have failed
+// before it could reach the server. WroteRequest is the only positive evidence
+// that a request was dispatched; without it, only errors that cannot occur
+// after a request starts are treated as definitely pre-dispatch. Cancellation
+// stays uncertain because net/http can report a canceled context while the
+// request body is already being written, and custom RoundTrippers are not
+// required to report WroteRequest.
+func requestWasNotSent(err error, wroteRequest bool) bool {
+	if wroteRequest {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return true
+	}
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && opErr.Op == "dial"
 }
 
 // dumpHTTP - dump HTTP request and response.
@@ -591,17 +634,22 @@ func (c *Client) dumpHTTP(req *http.Request, resp *http.Response, doErr error) e
 		return err
 	}
 
+	// Dump a detached copy: DumpRequestOut performs a synthetic send that would
+	// otherwise invoke the real request's httptrace WroteRequest hook and make a
+	// pre-dispatch failure look like a dispatched completion.
+	dumpReq := req.Clone(context.Background())
+
 	// Filter out Signature field from Authorization header.
-	origAuth := req.Header.Get("Authorization")
+	origAuth := dumpReq.Header.Get("Authorization")
 	if origAuth != "" {
-		req.Header.Set("Authorization", redactSignature(origAuth))
+		dumpReq.Header.Set("Authorization", redactSignature(origAuth))
 	}
 
 	// Only display request header.
-	if req.Body != nil {
-		req.Body = http.NoBody
+	if dumpReq.Body != nil {
+		dumpReq.Body = http.NoBody
 	}
-	reqTrace, err := httputil.DumpRequestOut(req, false)
+	reqTrace, err := httputil.DumpRequestOut(dumpReq, false)
 	if err != nil {
 		return err
 	}
@@ -656,6 +704,12 @@ func (c *Client) dumpHTTP(req *http.Request, resp *http.Response, doErr error) e
 
 // do - execute http request.
 func (c *Client) do(req *http.Request) (resp *http.Response, err error) {
+	return c.doWithRetryHint(req, true)
+}
+
+// doWithRetryHint executes an HTTP request. retryHint controls whether a
+// connection closed before the response advises the caller to retry.
+func (c *Client) doWithRetryHint(req *http.Request, retryHint bool) (resp *http.Response, err error) {
 	defer func() {
 		if IsNetworkOrHostDown(err, false) {
 			c.markOffline()
@@ -670,10 +724,17 @@ func (c *Client) do(req *http.Request) (resp *http.Response, err error) {
 		// Handle this specifically for now until future Golang versions fix this issue properly.
 		if urlErr, ok := err.(*url.Error); ok {
 			if strings.Contains(urlErr.Err.Error(), "EOF") {
+				if retryHint {
+					return nil, &url.Error{
+						Op:  urlErr.Op,
+						URL: urlErr.URL,
+						Err: errors.New("Connection closed by foreign host " + urlErr.URL + ". Retry again."),
+					}
+				}
 				return nil, &url.Error{
 					Op:  urlErr.Op,
 					URL: urlErr.URL,
-					Err: errors.New("Connection closed by foreign host " + urlErr.URL + ". Retry again."),
+					Err: fmt.Errorf("Connection closed by foreign host %s: %w", urlErr.URL, urlErr.Err),
 				}
 			}
 		}
@@ -776,14 +837,29 @@ func (c *Client) executeMethod(ctx context.Context, method string, metadata requ
 			return nil, err
 		}
 
+		// Track whether the completion request may have reached the server so
+		// pre-dispatch failures are not reported as uncertain uploads.
+		var wroteRequest atomic.Bool
+		if metadata.noRetryOnRequestError {
+			req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+				WroteRequest: func(httptrace.WroteRequestInfo) {
+					wroteRequest.Store(true)
+				},
+			}))
+		}
+
 		// Initiate the request.
-		res, err = c.do(req)
+		res, err = c.doWithRetryHint(req, !metadata.noRetryOnRequestError)
 		if err != nil {
-			if isRequestErrorRetryable(ctx, err) {
+			// Completion requests may only retry when the failure is known to
+			// have happened before dispatch; other requests keep the existing
+			// retry behavior.
+			notSent := metadata.noRetryOnRequestError && requestWasNotSent(err, wroteRequest.Load())
+			if (!metadata.noRetryOnRequestError || notSent) && isRequestErrorRetryable(ctx, err) {
 				// Retry the request
 				continue
 			}
-			return nil, err
+			return nil, metadata.requestError(err, !notSent)
 		}
 
 		success := successStatus.Contains(res.StatusCode)
@@ -798,7 +874,7 @@ func (c *Client) executeMethod(ctx context.Context, method string, metadata requ
 		// By now, res.Body should be closed
 		closeResponse(res)
 		if err != nil {
-			return nil, err
+			return nil, metadata.requestError(err, true)
 		}
 
 		// Save the body.
@@ -818,6 +894,14 @@ func (c *Client) executeMethod(ctx context.Context, method string, metadata requ
 		// For errors verify if its retryable otherwise fail quickly.
 		errResponse := ToErrorResponse(apiErr)
 		err = errResponse
+
+		// When a successful status carries a body that cannot be decoded, the
+		// fallback error uses the status line as its code. For completion
+		// requests the server may still have committed the upload, so mark the
+		// result uncertain while preserving parsed S3 errors.
+		if metadata.noRetryOnRequestError && success && errResponse.Code == res.Status {
+			err = completionUncertainError(err)
+		}
 
 		// Bucket region if set in error response and the error
 		// code dictates invalid region, we can retry the request

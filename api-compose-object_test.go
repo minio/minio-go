@@ -199,15 +199,17 @@ func TestDestOptions(t *testing.T) {
 }
 
 type composeTestServer struct {
-	srcSize   int64
-	srcHeader http.Header
-	failPart  int
+	srcSize      int64
+	srcHeader    http.Header
+	failPart     int
+	failComplete bool
 
-	mu           sync.Mutex
-	copied       int
-	completed    []int
-	aborted      bool
-	uploadHeader http.Header
+	mu              sync.Mutex
+	copied          int
+	completed       []int
+	aborted         bool
+	abortedUploadID string
+	uploadHeader    http.Header
 
 	inflight, maxInflight atomic.Int32
 }
@@ -252,6 +254,11 @@ func (s *composeTestServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		if s.failComplete {
+			w.WriteHeader(http.StatusForbidden)
+			w.Write([]byte(`<Error><Code>AccessDenied</Code><Message>denied</Message></Error>`))
+			return
+		}
 		s.mu.Lock()
 		for _, p := range body.Parts {
 			s.completed = append(s.completed, p.PartNumber)
@@ -261,6 +268,7 @@ func (s *composeTestServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodDelete && q.Has("uploadId"):
 		s.mu.Lock()
 		s.aborted = true
+		s.abortedUploadID = q.Get("uploadId")
 		s.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	default:
@@ -280,6 +288,25 @@ func composeTestObject(t *testing.T, s *composeTestServer, numThreads uint) erro
 	dst := CopyDestOptions{Bucket: "bucket", Object: "dst", PartSize: defaultMinPartSize, NumThreads: numThreads}
 	_, err = clnt.ComposeObject(context.Background(), dst, CopySrcOptions{Bucket: "bucket", Object: "src"})
 	return err
+}
+
+func TestComposeObjectCompletionFailureAborts(t *testing.T) {
+	const numParts = 4
+	s := &composeTestServer{srcSize: numParts * defaultMinPartSize, failComplete: true}
+	err := composeTestObject(t, s, 2)
+	var errResp ErrorResponse
+	if !errors.As(err, &errResp) || errResp.Code != "AccessDenied" {
+		t.Fatalf("expected AccessDenied, got %v", err)
+	}
+	if !s.aborted {
+		t.Error("expected the multipart upload to be aborted after completion failure")
+	}
+	if s.abortedUploadID != "upload-1" {
+		t.Errorf("aborted upload ID = %q, want upload-1", s.abortedUploadID)
+	}
+	if s.completed != nil {
+		t.Errorf("expected no completed parts, got %v", s.completed)
+	}
 }
 
 func TestComposeObjectParallel(t *testing.T) {
