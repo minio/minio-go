@@ -403,3 +403,89 @@ func TestPutObjectSingleLongerReader(t *testing.T) {
 		})
 	}
 }
+
+// TestPutObjectAutoChecksum verifies which checksum a single PUT sends in its
+// trailer if PutObjectOptions.Checksum is not set.
+func TestPutObjectAutoChecksum(t *testing.T) {
+	const data = "hello"
+	crc32cSum := ChecksumCRC32C.Key() + ":" + ChecksumCRC32C.EncodeToString([]byte(data))
+	sha1Sum := ChecksumSHA1.Key() + ":" + ChecksumSHA1.EncodeToString([]byte(data))
+	fullObject := ChecksumCRC64NVME.Key() + ":" + ChecksumCRC64NVME.EncodeToString([]byte(data))
+
+	testCases := []struct {
+		name string
+		opts PutObjectOptions
+		want string
+	}{
+		{"default", PutObjectOptions{}, crc32cSum},
+		{"metadata", PutObjectOptions{UserMetadata: map[string]string{"key": "value"}}, crc32cSum},
+		{"SHA1", PutObjectOptions{AutoChecksum: ChecksumSHA1}, sha1Sum},
+		{"full object", PutObjectOptions{AutoChecksum: ChecksumCRC64NVME}, fullObject},
+		{"MD5", PutObjectOptions{SendContentMd5: true}, ""},
+		{"checksum of the user", PutObjectOptions{UserMetadata: map[string]string{ChecksumCRC32.Key(): "NhCmhg=="}}, ""},
+		{"algorithm of the user", PutObjectOptions{UserMetadata: map[string]string{amzChecksumAlgo: "SHA256"}}, ""},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var trailer string
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+				}
+				if name := r.Header.Get("X-Amz-Trailer"); name != "" {
+					_, sum, _ := strings.Cut(string(body), name+":")
+					sum, _, _ = strings.Cut(sum, "\n")
+					trailer = name + ":" + sum
+				}
+			}))
+			defer srv.Close()
+
+			clnt, err := New(srv.Listener.Addr().String(), &Options{
+				Creds:           credentials.NewStaticV4("accesskey", "secretkey", ""),
+				Region:          "us-east-1",
+				Secure:          true,
+				Transport:       srv.Client().Transport,
+				TrailingHeaders: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = clnt.PutObject(context.Background(), "bucket", "object", strings.NewReader(data), int64(len(data)), tc.opts); err != nil {
+				t.Fatal(err)
+			}
+			if trailer != tc.want {
+				t.Errorf("expected trailer %q, got %q", tc.want, trailer)
+			}
+		})
+	}
+}
+
+// TestCorePutObjectPayloadHash verifies that no checksum is added to the
+// trailer if the caller provides the SHA256 of the payload.
+func TestCorePutObjectPayloadHash(t *testing.T) {
+	const data = "hello"
+	var hash, trailer string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		hash, trailer = r.Header.Get("X-Amz-Content-Sha256"), r.Header.Get("X-Amz-Trailer")
+	}))
+	defer srv.Close()
+
+	core, err := NewCore(srv.Listener.Addr().String(), &Options{
+		Creds:           credentials.NewStaticV4("accesskey", "secretkey", ""),
+		Region:          "us-east-1",
+		Secure:          true,
+		Transport:       srv.Client().Transport,
+		TrailingHeaders: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := sum256Hex([]byte(data))
+	if _, err = core.PutObject(context.Background(), "bucket", "object", strings.NewReader(data), int64(len(data)), "", want, PutObjectOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if hash != want || trailer != "" {
+		t.Errorf("expected payload hash %q without trailer, got %q with trailer %q", want, hash, trailer)
+	}
+}
