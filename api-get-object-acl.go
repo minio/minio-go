@@ -22,6 +22,8 @@ import (
 	"encoding/xml"
 	"net/http"
 	"net/url"
+
+	"github.com/minio/minio-go/v7/pkg/s3utils"
 )
 
 // Grantee represents the person being granted permissions.
@@ -54,6 +56,14 @@ type accessControlPolicy struct {
 
 // GetObjectACL get object ACLs
 func (c *Client) GetObjectACL(ctx context.Context, bucketName, objectName string) (*ObjectInfo, error) {
+	// Input validation.
+	if err := s3utils.CheckValidBucketName(bucketName); err != nil {
+		return nil, err
+	}
+	if err := s3utils.CheckValidObjectName(objectName); err != nil {
+		return nil, err
+	}
+
 	resp, err := c.executeMethod(ctx, http.MethodGet, requestMetadata{
 		bucketName: bucketName,
 		objectName: objectName,

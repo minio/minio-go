@@ -290,6 +290,14 @@ func (opts CopySrcOptions) validate() (err error) {
 func (c *Client) copyObjectDo(ctx context.Context, srcBucket, srcObject, destBucket, destObject string,
 	metadata map[string]string, srcOpts CopySrcOptions, dstOpts PutObjectOptions,
 ) (ObjectInfo, error) {
+	// Input validation.
+	if err := s3utils.CheckValidBucketName(destBucket); err != nil {
+		return ObjectInfo{}, err
+	}
+	if err := s3utils.CheckValidObjectName(destObject); err != nil {
+		return ObjectInfo{}, err
+	}
+
 	// Build headers.
 	headers := make(http.Header)
 
@@ -378,6 +386,14 @@ func (c *Client) copyObjectDo(ctx context.Context, srcBucket, srcObject, destBuc
 func (c *Client) copyObjectPartDo(ctx context.Context, srcBucket, srcObject, destBucket, destObject, uploadID string,
 	partID int, startOffset, length int64, metadata map[string]string,
 ) (p CompletePart, err error) {
+	// Input validation.
+	if err := s3utils.CheckValidBucketName(destBucket); err != nil {
+		return p, err
+	}
+	if err := s3utils.CheckValidObjectName(destObject); err != nil {
+		return p, err
+	}
+
 	headers := make(http.Header)
 
 	// Set source
