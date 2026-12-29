@@ -19,6 +19,7 @@ package notification
 
 import (
 	"encoding/xml"
+	"slices"
 	"testing"
 )
 
@@ -1446,4 +1447,48 @@ func TestNewArnFromString(t *testing.T) {
 			t.Errorf("expected an error %v, but got %v", ErrInvalidArnPrefix, err)
 		}
 	})
+}
+
+// TestFilterRuleNameCase uses a configuration as returned by AWS S3, which
+// capitalizes the names of the filter rules.
+func TestFilterRuleNameCase(t *testing.T) {
+	const response = `<NotificationConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <QueueConfiguration>
+    <Id>1</Id>
+    <Queue>arn:aws:sqs:us-east-1:444455556666:queue</Queue>
+    <Event>s3:ObjectCreated:*</Event>
+    <Filter><S3Key>
+      <FilterRule><Name>Prefix</Name><Value>images/</Value></FilterRule>
+      <FilterRule><Name>Suffix</Name><Value>.jpg</Value></FilterRule>
+    </S3Key></Filter>
+  </QueueConfiguration>
+</NotificationConfiguration>`
+	var config Configuration
+	if err := xml.Unmarshal([]byte(response), &config); err != nil {
+		t.Fatal(err)
+	}
+
+	queue := &config.QueueConfigs[0]
+	queue.AddFilterPrefix("photos/")
+	queue.AddFilterSuffix(".png")
+	want := []FilterRule{{Name: "prefix", Value: "photos/"}, {Name: "suffix", Value: ".png"}}
+	if got := queue.Filter.S3Key.FilterRules; !slices.Equal(got, want) {
+		t.Errorf("expected the rules to be replaced by %v, got %v", want, got)
+	}
+
+	config = Configuration{}
+	if err := xml.Unmarshal([]byte(response), &config); err != nil {
+		t.Fatal(err)
+	}
+	arn := NewArn("aws", "sqs", "us-east-1", "444455556666", "queue")
+	events := []EventType{ObjectCreatedAll}
+	if err := config.RemoveQueueByArnEventsPrefixSuffix(arn, events, "videos/", ".jpg"); err != ErrNoConfigMatch {
+		t.Errorf("expected %v for another prefix, got %v", ErrNoConfigMatch, err)
+	}
+	if err := config.RemoveQueueByArnEventsPrefixSuffix(arn, events, "images/", ".jpg"); err != nil {
+		t.Errorf("expected the queue to be removed, got %v", err)
+	}
+	if len(config.QueueConfigs) != 0 {
+		t.Errorf("expected no queue, got %v", config.QueueConfigs)
+	}
 }
