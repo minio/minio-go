@@ -22,6 +22,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 
 	"github.com/minio/minio-go/v7/pkg/s3utils"
@@ -46,6 +47,12 @@ func (c *Client) PromptObject(ctx context.Context, bucketName, objectName, promp
 			Message:    err.Error(),
 		}
 	}
+
+	// opts is a copy but its maps belong to the caller, who may use them in
+	// further calls.
+	opts.PromptArgs = maps.Clone(opts.PromptArgs)
+	opts.headers = maps.Clone(opts.headers)
+	opts.reqParams = opts.toQueryValues()
 
 	opts.AddLambdaArnToReqParams(opts.LambdaArn)
 	opts.SetHeader("Content-Type", "application/json")
