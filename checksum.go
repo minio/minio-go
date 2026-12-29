@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"maps"
 	"math/bits"
 	"net/http"
 	"sort"
@@ -623,6 +624,9 @@ func (c ChecksumType) FullObjectChecksum(p []ObjectPart) (*Checksum, error) {
 }
 
 func addAutoChecksumHeaders(opts *PutObjectOptions) {
+	// The map belongs to the caller, who may use it for other uploads, also
+	// concurrently.
+	opts.UserMetadata = maps.Clone(opts.UserMetadata)
 	if opts.UserMetadata == nil {
 		opts.UserMetadata = make(map[string]string, 1)
 	}

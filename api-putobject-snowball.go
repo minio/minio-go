@@ -24,6 +24,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"strings"
@@ -231,6 +232,9 @@ objectLoop:
 	if err != nil {
 		return err
 	}
+	// The map belongs to the caller. If the header stayed in it, the server
+	// would extract the caller's next upload with the same map, too.
+	opts.Opts.UserMetadata = maps.Clone(opts.Opts.UserMetadata)
 	if opts.Opts.UserMetadata == nil {
 		opts.Opts.UserMetadata = map[string]string{}
 	}
