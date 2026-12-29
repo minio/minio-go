@@ -55,10 +55,20 @@ type createSessionResult struct {
 // S3 Express session stops being served, leaving room for renewal.
 const expressSessionRenewalLeeway = 10 * time.Second
 
+// sessionCacheKey returns the key of the session cache for bucketName and
+// sessionMode. Read-only sessions have their own key, since the server denies
+// writes with them. A bucket name cannot contain a slash.
+func sessionCacheKey(bucketName string, sessionMode SessionMode) string {
+	if sessionMode == SessionReadOnly {
+		return bucketName + "/" + string(sessionMode)
+	}
+	return bucketName
+}
+
 // sessionFromCache returns the cached S3 Express session credentials for
-// bucketName while they remain outside the renewal leeway.
-func (c *Client) sessionFromCache(bucketName string) (credentials.Value, bool) {
-	v, ok := c.bucketSessionCache.Get(bucketName)
+// bucketName and sessionMode while they remain outside the renewal leeway.
+func (c *Client) sessionFromCache(bucketName string, sessionMode SessionMode) (credentials.Value, bool) {
+	v, ok := c.bucketSessionCache.Get(sessionCacheKey(bucketName, sessionMode))
 	if !ok || !v.Expiration.After(time.Now().Add(expressSessionRenewalLeeway)) {
 		return credentials.Value{}, false
 	}
@@ -74,7 +84,7 @@ func (c *Client) CreateSession(ctx context.Context, bucketName string, sessionMo
 		return credentials.Value{}, err
 	}
 
-	if v, ok := c.sessionFromCache(bucketName); ok {
+	if v, ok := c.sessionFromCache(bucketName, sessionMode); ok {
 		return v, nil
 	}
 
@@ -106,7 +116,7 @@ func (c *Client) CreateSession(ctx context.Context, bucketName string, sessionMo
 		Expiration:      credSession.Credentials.Expiration,
 	}
 
-	c.bucketSessionCache.Set(bucketName, cred)
+	c.bucketSessionCache.Set(sessionCacheKey(bucketName, sessionMode), cred)
 	return cred, nil
 }
 
