@@ -157,6 +157,63 @@ func TestFileAWS(t *testing.T) {
 	}
 }
 
+// TestFileAWSProcessExpiration verifies how often the credential_process runs.
+func TestFileAWSProcessExpiration(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX shell")
+	}
+	os.Clearenv()
+
+	testCases := []struct {
+		name, expiration string
+		runs             int
+	}{
+		{"none", "", 1},
+		{"future", `, "Expiration": "9999-04-27T16:02:25Z"`, 1},
+		{"past", `, "Expiration": "2020-04-27T16:02:25Z"`, 3},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			output := `{"Version": 1, "AccessKeyId": "accessKey", "SecretAccessKey": "secret"` + tc.expiration + `}`
+			// The script adds a line to the file "runs" on each run.
+			for name, content := range map[string]string{
+				"script":      "echo >> \"$1/runs\"\n/bin/cat \"$1/output\"\n",
+				"output":      output,
+				"credentials": "[default]\ncredential_process = /bin/sh " + dir + "/script " + dir + "\n",
+			} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			creds := NewFileAWSCredentials(filepath.Join(dir, "credentials"), "")
+			for range 3 {
+				value, err := creds.GetWithContext(defaultCredContext)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if value.AccessKeyID != "accessKey" || value.SecretAccessKey != "secret" {
+					t.Errorf("unexpected credentials %+v", value)
+				}
+			}
+			runs, err := os.ReadFile(filepath.Join(dir, "runs"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(runs) != tc.runs {
+				t.Errorf("expected %d runs of the process, got %d", tc.runs, len(runs))
+			}
+
+			// Expire still forces a refresh.
+			creds.Expire()
+			if !creds.IsExpired() {
+				t.Error("expected the credentials to be expired after Expire()")
+			}
+		})
+	}
+}
+
 func writeSSOCachedToken(t *testing.T, dir, cacheKey, body string) {
 	t.Helper()
 	hash := sha1.Sum([]byte(cacheKey))
