@@ -293,6 +293,9 @@ func TestStringSetUnmarshalJSON(t *testing.T) {
 		{[]byte(`[]`), `[]`},
 		// Test to convert JSON empty string to set.
 		{[]byte(`""`), `[]`},
+		// Test to convert JSON numbers to set.
+		{[]byte(`[10,2.5,3600000]`), `[10 2.5 3600000]`},
+		{[]byte(`123456789012`), `[123456789012]`},
 	}
 
 	for _, testCase := range testCases {
