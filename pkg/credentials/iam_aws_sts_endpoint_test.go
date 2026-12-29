@@ -180,6 +180,7 @@ func TestIAMWebIdentitySTSEndpointPrecedence(t *testing.T) {
 			setupWebIdentityEnv(t)
 			want := newSTSRecorder(t, false)
 			other := newSTSRecorder(t, false)
+			t.Setenv("AWS_EC2_METADATA_SERVICE_ENDPOINT", other.URL)
 
 			p := &IAM{Endpoint: tc.set(t, want.URL, other.URL)}
 			creds, err := p.RetrieveWithCredContext(localOnlyClient())
@@ -575,6 +576,7 @@ func TestIAMWebIdentityIgnoreConfiguredEndpointURLs(t *testing.T) {
 
 func TestIAMEndpointEnvIgnoredOutsideWebIdentity(t *testing.T) {
 	setupWebIdentityEnv(t)
+	t.Setenv("AWS_EC2_METADATA_SERVICE_ENDPOINT", "")
 	for _, k := range []string{
 		"AWS_WEB_IDENTITY_TOKEN_FILE",
 		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",

@@ -55,6 +55,8 @@ type IAM struct {
 	Client *http.Client
 
 	// Custom endpoint to fetch IAM role credentials.
+	// For EC2 instance metadata, an empty Endpoint uses
+	// AWS_EC2_METADATA_SERVICE_ENDPOINT or, if unset, DefaultIAMRoleEndpoint.
 	Endpoint string
 
 	// Region configurable custom region for STS
@@ -364,6 +366,9 @@ func (m *IAM) RetrieveWithCredContext(cc *CredContext) (Value, error) {
 		roleCreds, err = getEcsTaskCredentials(ctx, client, endpoint, token)
 
 	default:
+		if endpoint == "" {
+			endpoint = os.Getenv("AWS_EC2_METADATA_SERVICE_ENDPOINT")
+		}
 		roleCreds, err = getCredentials(ctx, client, endpoint)
 	}
 
@@ -495,7 +500,8 @@ func fetchIMDSToken(ctx context.Context, client *http.Client, endpoint string) (
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint+TokenPath, nil)
+	tokenURL := strings.TrimRight(endpoint, "/") + TokenPath
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, tokenURL, nil)
 	if err != nil {
 		return "", err
 	}
