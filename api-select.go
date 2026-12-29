@@ -524,6 +524,17 @@ func (s *SelectResults) Progress() *ProgressMessage {
 func (s *SelectResults) start(pipeWriter *io.PipeWriter) {
 	go func() {
 		defer close(s.done)
+
+		// Only the End event ends the results. If the stream stops before
+		// it, the results are incomplete, so never report that as io.EOF.
+		fail := func(err error) {
+			if err == io.EOF {
+				err = io.ErrUnexpectedEOF
+			}
+			pipeWriter.CloseWithError(err)
+			closeResponse(s.resp)
+		}
+
 		for {
 			var prelude preludeInfo
 			headers := make(http.Header)
@@ -536,16 +547,14 @@ func (s *SelectResults) start(pipeWriter *io.PipeWriter) {
 			// Extract the prelude(12 bytes) into a struct to extract relevant information.
 			prelude, err = processPrelude(crcReader, crc)
 			if err != nil {
-				pipeWriter.CloseWithError(err)
-				closeResponse(s.resp)
+				fail(err)
 				return
 			}
 
 			// Extract the headers(variable bytes) into a struct to extract relevant information
 			if prelude.headerLen > 0 {
 				if err = extractHeader(io.LimitReader(crcReader, int64(prelude.headerLen)), headers); err != nil {
-					pipeWriter.CloseWithError(err)
-					closeResponse(s.resp)
+					fail(err)
 					return
 				}
 			}
@@ -558,8 +567,7 @@ func (s *SelectResults) start(pipeWriter *io.PipeWriter) {
 
 			switch m {
 			case errorMsg:
-				pipeWriter.CloseWithError(errors.New(headers.Get("error-code") + ":\"" + headers.Get("error-message") + "\""))
-				closeResponse(s.resp)
+				fail(errors.New(headers.Get("error-code") + ":\"" + headers.Get("error-message") + "\""))
 				return
 			case commonMsg:
 				// Get content-type of the payload.
@@ -576,34 +584,29 @@ func (s *SelectResults) start(pipeWriter *io.PipeWriter) {
 					return
 				case recordsEvent:
 					if _, err = io.Copy(pipeWriter, io.LimitReader(crcReader, payloadLen)); err != nil {
-						pipeWriter.CloseWithError(err)
-						closeResponse(s.resp)
+						fail(err)
 						return
 					}
 				case progressEvent:
 					switch c {
 					case xmlContent:
 						if err = xmlDecoder(io.LimitReader(crcReader, payloadLen), s.progress); err != nil {
-							pipeWriter.CloseWithError(err)
-							closeResponse(s.resp)
+							fail(err)
 							return
 						}
 					default:
-						pipeWriter.CloseWithError(fmt.Errorf("Unexpected content-type %s sent for event-type %s", c, progressEvent))
-						closeResponse(s.resp)
+						fail(fmt.Errorf("Unexpected content-type %s sent for event-type %s", c, progressEvent))
 						return
 					}
 				case statsEvent:
 					switch c {
 					case xmlContent:
 						if err = xmlDecoder(io.LimitReader(crcReader, payloadLen), s.stats); err != nil {
-							pipeWriter.CloseWithError(err)
-							closeResponse(s.resp)
+							fail(err)
 							return
 						}
 					default:
-						pipeWriter.CloseWithError(fmt.Errorf("Unexpected content-type %s sent for event-type %s", c, statsEvent))
-						closeResponse(s.resp)
+						fail(fmt.Errorf("Unexpected content-type %s sent for event-type %s", c, statsEvent))
 						return
 					}
 				}
@@ -612,8 +615,7 @@ func (s *SelectResults) start(pipeWriter *io.PipeWriter) {
 			// Ensures that the full message's CRC is correct and
 			// that the message is not corrupted
 			if err := checkCRC(s.resp.Body, crc.Sum32()); err != nil {
-				pipeWriter.CloseWithError(err)
-				closeResponse(s.resp)
+				fail(err)
 				return
 			}
 		}
