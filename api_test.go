@@ -23,6 +23,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/minio/minio-go/v7/pkg/encrypt"
 )
 
 // TestDumpHTTPLargeBodyDoesNotAllocate tests that dumpHTTP does not allocate
@@ -48,5 +50,40 @@ func TestDumpHTTPLargeBodyDoesNotAllocate(t *testing.T) {
 	}
 	if !bytes.Contains(trace.Bytes(), []byte("PUT /bucket/object")) {
 		t.Fatal("trace output missing the request line")
+	}
+}
+
+// TestDumpHTTPRedactsSecrets tests that session tokens and SSE-C keys, which
+// are usable by whoever reads them, are not written to the trace output.
+func TestDumpHTTPRedactsSecrets(t *testing.T) {
+	var trace bytes.Buffer
+	c := &Client{traceOutput: &trace, isTraceEnabled: true}
+	req, err := http.NewRequest(http.MethodPut, "http://example.com/bucket/object", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sse, err := encrypt.NewSSEC(bytes.Repeat([]byte("k"), 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sse.Marshal(req.Header)
+	encrypt.SSECopy(sse).Marshal(req.Header)
+	sseKey := req.Header.Get(encrypt.SseCustomerKey)
+	req.Header.Set("X-Amz-Security-Token", "sts-token")
+	req.Header.Set("x-amz-s3session-token", "express-token")
+
+	if err := c.dumpHTTP(req, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{sseKey, "sts-token", "express-token"} {
+		if strings.Contains(trace.String(), secret) {
+			t.Errorf("trace output contains the secret %q", secret)
+		}
+	}
+	// The headers themselves stay visible for debugging.
+	for _, header := range []string{encrypt.SseCustomerKey, encrypt.SseCopyCustomerKey, "X-Amz-Security-Token", "X-Amz-S3session-Token"} {
+		if !strings.Contains(trace.String(), header+": **REDACTED**") {
+			t.Errorf("trace output is missing the redacted header %q", header)
+		}
 	}
 }
