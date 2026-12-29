@@ -18,10 +18,12 @@
 package minio
 
 import (
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -348,5 +350,53 @@ func TestListObjectsChecksums(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestListIncompleteUploadsErrorSlowConsumer verifies that the error of a later
+// page reaches a consumer which has not read the previous entries yet.
+func TestListIncompleteUploadsErrorSlowConsumer(t *testing.T) {
+	secondPage := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		if r.URL.Query().Get("key-marker") == "" {
+			io.WriteString(w, `<ListMultipartUploadsResult><IsTruncated>true</IsTruncated>`+
+				`<NextKeyMarker>object</NextKeyMarker><NextUploadIdMarker>id</NextUploadIdMarker>`+
+				`<Upload><Key>object</Key><UploadId>id</UploadId></Upload></ListMultipartUploadsResult>`)
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, `<Error><Code>AccessDenied</Code><Message>Access Denied.</Message></Error>`)
+		close(secondPage)
+	}))
+	defer srv.Close()
+
+	clnt, err := New(strings.TrimPrefix(srv.URL, "http://"), &Options{
+		Creds:  credentials.NewStaticV4("accesskey", "secretkey", ""),
+		Region: "us-east-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	uploads := clnt.ListIncompleteUploads(t.Context(), "bucket", "", true)
+	// Leave the first upload in the channel until the client has got the error.
+	<-secondPage
+	time.Sleep(100 * time.Millisecond)
+
+	var keys []string
+	var listErr error
+	for upload := range uploads {
+		if upload.Err != nil {
+			listErr = upload.Err
+			continue
+		}
+		keys = append(keys, upload.Key)
+	}
+	if len(keys) != 1 || keys[0] != "object" {
+		t.Errorf("expected the upload of the first page, got %q", keys)
+	}
+	if ToErrorResponse(listErr).Code != AccessDenied {
+		t.Errorf("expected the error of the second page, got %v", listErr)
 	}
 }
