@@ -64,7 +64,8 @@ type ClientGrantsResult struct {
 
 // ClientGrantsToken - client grants token with expiry.
 type ClientGrantsToken struct {
-	Token  string
+	Token string
+	// Expiry in seconds, omitted when zero so the server applies its default.
 	Expiry int
 }
 
@@ -112,7 +113,9 @@ func getClientGrantsCredentials(ctx context.Context, clnt *http.Client, endpoint
 	v := url.Values{}
 	v.Set("Action", "AssumeRoleWithClientGrants")
 	v.Set("Token", accessToken.Token)
-	v.Set("DurationSeconds", fmt.Sprintf("%d", accessToken.Expiry))
+	if accessToken.Expiry != 0 {
+		v.Set("DurationSeconds", fmt.Sprintf("%d", accessToken.Expiry))
+	}
 	v.Set("Version", STSVersion)
 
 	u, err := url.Parse(endpoint)
