@@ -195,3 +195,51 @@ func BenchmarkParseTags(b *testing.B) {
 		ParseObjectTags("key1=value1&key2=value2")
 	}
 }
+
+func TestTagsJSONValidation(t *testing.T) {
+	for _, data := range []string{
+		`{"bad#key":"value"}`,
+		`{"":"value"}`,
+		`{"key":"bad#value"}`,
+	} {
+		var tt Tags
+		if err := json.Unmarshal([]byte(data), &tt); err == nil {
+			t.Errorf("Expected %s to fail validation but found success", data)
+		}
+	}
+
+	// More tags than a bucket allows must be rejected, not stored.
+	tagMap := make(map[string]string, maxTagCount+1)
+	for i := 0; i <= maxTagCount; i++ {
+		tagMap[fmt.Sprintf("key%d", i)] = "value"
+	}
+	data, err := json.Marshal(tagMap)
+	if err != nil {
+		t.Fatalf("Expected success but failed with %v", err)
+	}
+	var tt Tags
+	if err := json.Unmarshal(data, &tt); err == nil {
+		t.Error("Expected too many tags to fail validation but found success")
+	}
+
+	// Object tags keep their lower limit, and a failed decode must not
+	// replace the tags that were already there.
+	objectTags, err := MapToObjectTags(map[string]string{"keep": "me"})
+	if err != nil {
+		t.Fatalf("Expected success but failed with %v", err)
+	}
+	tagMap = make(map[string]string, maxObjectTagCount+1)
+	for i := 0; i <= maxObjectTagCount; i++ {
+		tagMap[fmt.Sprintf("key%d", i)] = "value"
+	}
+	data, err = json.Marshal(tagMap)
+	if err != nil {
+		t.Fatalf("Expected success but failed with %v", err)
+	}
+	if err := json.Unmarshal(data, objectTags); err == nil {
+		t.Error("Expected too many object tags to fail validation but found success")
+	}
+	if got := objectTags.ToMap()["keep"]; got != "me" || objectTags.Count() != 1 {
+		t.Errorf("Expected existing tags to survive a failed decode, got %v", objectTags.ToMap())
+	}
+}
