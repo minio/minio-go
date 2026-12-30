@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"testing"
 	"time"
 
@@ -62,6 +63,56 @@ func TestListObjectVersionsHonorsStartAfter(t *testing.T) {
 
 	if capturedQuery.Get("key-marker") != startAfter {
 		t.Fatalf("expected key-marker=%q, got %q", startAfter, capturedQuery.Get("key-marker"))
+	}
+}
+
+// TestListObjectVersionsMarkers verifies that a version ID marker is not sent
+// along with the key marker of a later page. A page that ends with a common
+// prefix has a next key marker but no next version ID marker.
+func TestListObjectVersionsMarkers(t *testing.T) {
+	pages := map[string]string{
+		"": `<NextKeyMarker>a.txt</NextKeyMarker><NextVersionIdMarker>v1</NextVersionIdMarker><IsTruncated>true</IsTruncated>` +
+			`<Version><Key>a.txt</Key><VersionId>v1</VersionId></Version>`,
+		"a.txt": `<NextKeyMarker>b/</NextKeyMarker><IsTruncated>true</IsTruncated>` +
+			`<CommonPrefixes><Prefix>b/</Prefix></CommonPrefixes>`,
+		"b/": `<IsTruncated>false</IsTruncated>` +
+			`<Version><Key>c.txt</Key><VersionId>v2</VersionId></Version>`,
+	}
+
+	var markers [][2]string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		markers = append(markers, [2]string{q.Get("key-marker"), q.Get("version-id-marker")})
+		w.Header().Set("Content-Type", "application/xml")
+		w.Write([]byte(`<ListVersionsResult>` + pages[q.Get("key-marker")] + `</ListVersionsResult>`))
+	}))
+	defer ts.Close()
+
+	srv, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := New(srv.Host, &Options{
+		Creds:  credentials.NewStaticV4("accesskey", "secretkey", ""),
+		Region: "us-east-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var keys []string
+	for obj := range client.ListObjectsIter(t.Context(), "test-bucket", ListObjectsOptions{WithVersions: true}) {
+		if obj.Err != nil {
+			t.Fatal(obj.Err)
+		}
+		keys = append(keys, obj.Key)
+	}
+
+	if want := []string{"a.txt", "b/", "c.txt"}; !slices.Equal(keys, want) {
+		t.Errorf("expected keys %q, got %q", want, keys)
+	}
+	if want := [][2]string{{"", ""}, {"a.txt", "v1"}, {"b/", ""}}; !slices.Equal(markers, want) {
+		t.Errorf("expected key and version ID markers %q, got %q", want, markers)
 	}
 }
 
