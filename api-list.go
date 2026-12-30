@@ -516,10 +516,9 @@ func (c *Client) listObjectVersions(ctx context.Context, bucketName string, opts
 				keyMarker = result.NextKeyMarker
 			}
 
-			// If next version id marker is present, save it for next request.
-			if result.NextVersionIDMarker != "" {
-				versionIDMarker = result.NextVersionIDMarker
-			}
+			// The version id marker belongs to the next key marker. It is absent
+			// when the page ends with a common prefix, do not keep an older one.
+			versionIDMarker = result.NextVersionIDMarker
 
 			// Listing ends result is not truncated, return right here.
 			if !result.IsTruncated {
