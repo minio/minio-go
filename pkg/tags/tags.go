@@ -306,19 +306,27 @@ func (tags Tags) MarshalJSON() ([]byte, error) {
 }
 
 // UnmarshalJSON decodes a flat JSON object {"key":"value",...} into Tags.
+//
+// The decoded tags are validated the same way as tags built with NewTags
+// or parsed from XML: keys and values must be valid and the tag count
+// limit applies. Object tags keep their lower limit. A failed decode
+// leaves the existing tags unchanged.
 func (tags *Tags) UnmarshalJSON(data []byte) error {
 	var m map[string]string
 	if err := json.Unmarshal(data, &m); err != nil {
 		return err
 	}
-	if m == nil {
-		// JSON null, keep the map usable for Set().
-		m = make(map[string]string)
+	// JSON null decodes to a nil map, which is an empty tag set.
+	set := &tagSet{tagMap: make(map[string]string, len(m))}
+	if tags.TagSet != nil {
+		set.isObject = tags.TagSet.isObject
 	}
-	if tags.TagSet == nil {
-		tags.TagSet = &tagSet{}
+	for key, value := range m {
+		if err := set.set(key, value, true); err != nil {
+			return err
+		}
 	}
-	tags.TagSet.tagMap = m
+	tags.TagSet = set
 	return nil
 }
 
