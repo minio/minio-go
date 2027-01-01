@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/minio/minio-go/v7/pkg/credentials"
@@ -122,11 +123,11 @@ func decodeAWSChunked(t *testing.T, body []byte) ([]byte, map[string]string) {
 // failingSeekProgress is a progress reader that accepts all reads but
 // returns an error if the SDK tries to seek it.
 type failingSeekProgress struct {
-	read int
+	read atomic.Int64
 }
 
 func (p *failingSeekProgress) Read(b []byte) (int, error) {
-	p.read += len(b)
+	p.read.Add(int64(len(b)))
 	return len(b), nil
 }
 
@@ -190,7 +191,7 @@ func TestPutObjectMultipartTrailingChecksumSkipsInitialRewind(t *testing.T) {
 		PutObjectOptions{PartSize: partSize, Progress: progress}); err != nil {
 		t.Fatalf("PutObject failed: %v", err)
 	}
-	if progress.read == 0 {
+	if progress.read.Load() == 0 {
 		t.Fatal("progress reader was not read")
 	}
 	mu.Lock()
@@ -287,5 +288,45 @@ func TestPutObjectMultipartRetriesPartWithTrailingHeaders(t *testing.T) {
 		if got := trailers[part][ChecksumCRC32C.Key()]; got != wantChecksum {
 			t.Errorf("part %s trailer %s = %q, want %q", part, ChecksumCRC32C.Key(), got, wantChecksum)
 		}
+	}
+}
+
+// TestCorePutObjectPartRewindsOffsetReader verifies that Core.PutObjectPart
+// keeps its initial rewind for a caller-provided reader, which may be
+// positioned at a non-zero offset, while internal multipart callers skip the
+// rewind on their freshly created part readers.
+func TestCorePutObjectPartRewindsOffsetReader(t *testing.T) {
+	bodyCh := make(chan []byte, 1)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		bodyCh <- body
+		w.Header().Set("ETag", `"etag"`)
+	}))
+	defer srv.Close()
+
+	core, err := NewCore(srv.Listener.Addr().String(), &Options{
+		Creds:     credentials.NewStaticV4("foo", "foo12345", ""),
+		Region:    "us-east-1",
+		Secure:    true,
+		Transport: srv.Client().Transport,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reader := bytes.NewReader([]byte("abcdef"))
+	if _, err := reader.Seek(3, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := core.PutObjectPart(context.Background(), "bucket", "object", "upload-id", 1,
+		reader, 6, PutObjectPartOptions{}); err != nil {
+		t.Fatalf("PutObjectPart failed: %v", err)
+	}
+	if got := string(<-bodyCh); got != "abcdef" {
+		t.Fatalf("server received %q, want %q", got, "abcdef")
 	}
 }
