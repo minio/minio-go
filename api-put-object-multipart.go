@@ -290,6 +290,11 @@ type uploadPartParams struct {
 	streamSha256 bool
 	customHeader http.Header
 	trailer      http.Header
+
+	// skipFirstRewind is set only by internal callers passing a freshly
+	// created part reader at its start. Caller-provided readers keep the
+	// initial rewind in executeMethod.
+	skipFirstRewind bool
 }
 
 // uploadPart - Uploads a part in a multipart upload.
@@ -344,6 +349,7 @@ func (c *Client) uploadPart(ctx context.Context, p uploadPartParams) (ObjectPart
 		contentSHA256Hex: p.sha256Hex,
 		streamSha256:     p.streamSha256,
 		trailer:          p.trailer,
+		skipFirstRewind:  p.skipFirstRewind,
 	}
 
 	// Execute PUT on each part.

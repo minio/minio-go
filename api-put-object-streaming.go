@@ -198,16 +198,17 @@ func (c *Client) putObjectMultipartStreamFromReadAt(ctx context.Context, bucketN
 
 				// Proceed to upload the part.
 				p := uploadPartParams{
-					bucketName:   bucketName,
-					objectName:   objectName,
-					uploadID:     uploadID,
-					reader:       sectionReader,
-					partNumber:   uploadReq.PartNum,
-					size:         partSize,
-					sse:          opts.ServerSideEncryption,
-					streamSha256: !opts.DisableContentSha256,
-					sha256Hex:    "",
-					trailer:      trailer,
+					bucketName:      bucketName,
+					objectName:      objectName,
+					uploadID:        uploadID,
+					reader:          sectionReader,
+					partNumber:      uploadReq.PartNum,
+					size:            partSize,
+					sse:             opts.ServerSideEncryption,
+					streamSha256:    !opts.DisableContentSha256,
+					sha256Hex:       "",
+					trailer:         trailer,
+					skipFirstRewind: true,
 				}
 				objPart, err := c.uploadPart(ctx, p)
 				if err != nil {
@@ -395,7 +396,7 @@ func (c *Client) putObjectMultipartStreamOptionalChecksum(ctx context.Context, b
 		// Update progress reader appropriately to the latest offset
 		// as we read from the source.
 		hooked := newHook(bytes.NewReader(buf[:length]), opts.Progress)
-		p := uploadPartParams{bucketName: bucketName, objectName: objectName, uploadID: uploadID, reader: hooked, partNumber: partNumber, md5Base64: md5Base64, size: partSize, sse: opts.ServerSideEncryption, streamSha256: !opts.DisableContentSha256, customHeader: customHeader}
+		p := uploadPartParams{bucketName: bucketName, objectName: objectName, uploadID: uploadID, reader: hooked, partNumber: partNumber, md5Base64: md5Base64, size: partSize, sse: opts.ServerSideEncryption, streamSha256: !opts.DisableContentSha256, customHeader: customHeader, skipFirstRewind: true}
 		objPart, uerr := c.uploadPart(ctx, p)
 		if uerr != nil {
 			return UploadInfo{}, uerr
@@ -610,16 +611,17 @@ func (c *Client) putObjectMultipartStreamParallel(ctx context.Context, bucketNam
 
 			defer wg.Done()
 			p := uploadPartParams{
-				bucketName:   bucketName,
-				objectName:   objectName,
-				uploadID:     uploadID,
-				reader:       bytes.NewReader(buf[:length]),
-				partNumber:   partNumber,
-				md5Base64:    md5Base64,
-				size:         int64(length),
-				sse:          opts.ServerSideEncryption,
-				streamSha256: !opts.DisableContentSha256,
-				customHeader: customHeader,
+				bucketName:      bucketName,
+				objectName:      objectName,
+				uploadID:        uploadID,
+				reader:          bytes.NewReader(buf[:length]),
+				partNumber:      partNumber,
+				md5Base64:       md5Base64,
+				size:            int64(length),
+				sse:             opts.ServerSideEncryption,
+				streamSha256:    !opts.DisableContentSha256,
+				customHeader:    customHeader,
+				skipFirstRewind: true,
 			}
 			objPart, uerr := c.uploadPart(ctx, p)
 			if uerr != nil {
