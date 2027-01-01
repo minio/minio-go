@@ -119,6 +119,87 @@ func decodeAWSChunked(t *testing.T, body []byte) ([]byte, map[string]string) {
 // computes trailing checksums, and that the retried part still carries its
 // data and the checksum of that data.
 // Regression test for https://github.com/minio/minio-go/issues/2411
+// failingSeekProgress is a progress reader that accepts all reads but
+// returns an error if the SDK tries to seek it.
+type failingSeekProgress struct {
+	read int
+}
+
+func (p *failingSeekProgress) Read(b []byte) (int, error) {
+	p.read += len(b)
+	return len(b), nil
+}
+
+func (p *failingSeekProgress) Seek(int64, int) (int64, error) {
+	return 0, errors.New("progress reader cannot seek")
+}
+
+// TestPutObjectMultipartTrailingChecksumSkipsInitialRewind verifies that a
+// freshly created part with trailing checksums is sent without an initial
+// rewind, so a readable progress hook whose Seek fails does not break the
+// upload.
+func TestPutObjectMultipartTrailingChecksumSkipsInitialRewind(t *testing.T) {
+	var (
+		mu           sync.Mutex
+		payloadBytes int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Query().Has("uploads"):
+			w.Write([]byte(`<InitiateMultipartUploadResult><UploadId>id</UploadId></InitiateMultipartUploadResult>`))
+		case r.Method == http.MethodPut:
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			payload, trailer := decodeAWSChunked(t, body)
+			if len(payload) == 0 || trailer[ChecksumCRC32C.Key()] == "" {
+				http.Error(w, "missing payload or checksum trailer", http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			payloadBytes += len(payload)
+			mu.Unlock()
+			w.Header().Set("ETag", `"etag"`)
+		case r.Method == http.MethodPost:
+			w.Write([]byte(`<CompleteMultipartUploadResult><Bucket>bucket</Bucket></CompleteMultipartUploadResult>`))
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer srv.Close()
+
+	progress := &failingSeekProgress{}
+	clnt, err := New(srv.Listener.Addr().String(), &Options{
+		Creds:           credentials.NewStaticV4("foo", "foo12345", ""),
+		Region:          "us-east-1",
+		TrailingHeaders: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !clnt.trailingHeaderSupport {
+		t.Fatal("client does not compute trailing checksums")
+	}
+
+	const partSize = 5 << 20
+	data := bytes.Repeat([]byte("a"), 6<<20)
+	if _, err := clnt.PutObject(context.Background(), "bucket", "object",
+		bytes.NewReader(data), int64(len(data)),
+		PutObjectOptions{PartSize: partSize, Progress: progress}); err != nil {
+		t.Fatalf("PutObject failed: %v", err)
+	}
+	if progress.read == 0 {
+		t.Fatal("progress reader was not read")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if payloadBytes != len(data) {
+		t.Fatalf("server received %d payload bytes, want %d", payloadBytes, len(data))
+	}
+}
+
 func TestPutObjectMultipartRetriesPartWithTrailingHeaders(t *testing.T) {
 	var (
 		mu       sync.Mutex

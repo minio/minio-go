@@ -344,6 +344,7 @@ func (c *Client) uploadPart(ctx context.Context, p uploadPartParams) (ObjectPart
 		contentSHA256Hex: p.sha256Hex,
 		streamSha256:     p.streamSha256,
 		trailer:          p.trailer,
+		skipFirstRewind:  true,
 	}
 
 	// Execute PUT on each part.
