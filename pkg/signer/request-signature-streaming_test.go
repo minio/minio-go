@@ -358,3 +358,168 @@ func TestSetAwsChunkedContentEncodingMultiValue(t *testing.T) {
 		t.Errorf("Content-Encoding values = %v, want unchanged [gzip aws-chunked]", got)
 	}
 }
+
+func TestStreamingSignV4Express(t *testing.T) {
+	accessKeyID := "AKIAIOSFODNN7EXAMPLE"
+	secretAccessKeyID := "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+	sessionToken := "express-session-token"
+	location := "us-east-1"
+	reqTime, err := time.Parse(iso8601DateFormat, "20130524T000000Z")
+	if err != nil {
+		t.Fatalf("Failed to parse time - %v", err)
+	}
+
+	testCases := []struct {
+		name               string
+		setS3SessionHeader bool
+		trailer            http.Header
+	}{
+		{
+			name:               "s3express session token without trailer",
+			setS3SessionHeader: true,
+		},
+		{
+			name:               "s3express session token with trailer",
+			setS3SessionHeader: true,
+			trailer:            http.Header{"X-Amz-Checksum-Crc32c": []string{"wdBDMA=="}},
+		},
+		{
+			name:               "sts session token without s3session header",
+			setS3SessionHeader: false,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := bytes.Repeat([]byte("a"), 16)
+			req := NewRequest(http.MethodPut, "/bucket--use1-az4--x-s3/object.txt", io.NopCloser(bytes.NewReader(payload)))
+			req.Host = "bucket--use1-az4--x-s3.s3express-use1-az4.us-east-1.amazonaws.com"
+			if tc.setS3SessionHeader {
+				req.Header.Set("x-amz-s3session-token", sessionToken)
+			}
+			if tc.trailer != nil {
+				req.Trailer = tc.trailer.Clone()
+			}
+
+			req = StreamingSignV4Express(req, accessKeyID, secretAccessKeyID, sessionToken, location, int64(len(payload)), reqTime, newSHA256Hasher())
+			defer req.Body.Close()
+
+			if tc.setS3SessionHeader {
+				if got := req.Header.Get("X-Amz-Security-Token"); got != "" {
+					t.Errorf("X-Amz-Security-Token = %q, want empty when x-amz-s3session-token is set", got)
+				}
+				if got := req.Header.Get("x-amz-s3session-token"); got != sessionToken {
+					t.Errorf("x-amz-s3session-token = %q, want %q", got, sessionToken)
+				}
+			} else {
+				if got := req.Header.Get("X-Amz-Security-Token"); got != sessionToken {
+					t.Errorf("X-Amz-Security-Token = %q, want %q", got, sessionToken)
+				}
+			}
+
+			// Compute expected seed signature using s3express service scope.
+			canonicalReq := getCanonicalRequest(*req, ignoredStreamingHeaders, getHashedPayload(*req))
+			expectedSeed := getSignature(
+				getSigningKey(secretAccessKeyID, location, reqTime, ServiceTypeS3Express),
+				getStringToSignV4(reqTime, location, canonicalReq, ServiceTypeS3Express),
+			)
+			expectedAuth := strings.Join([]string{
+				signV4Algorithm + " Credential=" + GetCredential(accessKeyID, location, reqTime, ServiceTypeS3Express),
+				"SignedHeaders=" + getSignedHeaders(*req, ignoredStreamingHeaders),
+				"Signature=" + expectedSeed,
+			}, ",")
+			if gotAuth := req.Header.Get("Authorization"); gotAuth != expectedAuth {
+				t.Errorf("Authorization = %q, want %q", gotAuth, expectedAuth)
+			}
+
+			// Read the full streaming body and verify every chunk and trailer signature uses s3express.
+			wire, err := io.ReadAll(req.Body)
+			if err != nil {
+				t.Fatalf("Failed to read streaming body: %v", err)
+			}
+
+			expectedChunkSig := buildChunkSignature(sum256hex(payload), reqTime, location, expectedSeed, secretAccessKeyID, ServiceTypeS3Express)
+			expectedFinalSig := buildChunkSignature(emptySHA256, reqTime, location, expectedChunkSig, secretAccessKeyID, ServiceTypeS3Express)
+
+			var wantBody bytes.Buffer
+			wantBody.Write(buildChunkHeader(int64(len(payload)), expectedChunkSig))
+			wantBody.Write(payload)
+			wantBody.WriteString("\r\n")
+			wantBody.Write(buildChunkHeader(0, expectedFinalSig))
+			if tc.trailer == nil {
+				wantBody.WriteString("\r\n")
+			} else {
+				trailerLine := "x-amz-checksum-crc32c:wdBDMA==\n"
+				expectedTrailerSig := buildTrailerChunkSignature(sum256hex([]byte(trailerLine)), reqTime, location, expectedFinalSig, secretAccessKeyID, ServiceTypeS3Express)
+				wantBody.WriteString(trailerLine)
+				wantBody.WriteString("\r\n" + trailerSignature + trailerKVSeparator + expectedTrailerSig + "\r\n\r\n")
+			}
+
+			if !bytes.Equal(wire, wantBody.Bytes()) {
+				t.Errorf("streaming body mismatch:\ngot:  %q\nwant: %q", string(wire), wantBody.String())
+			}
+		})
+	}
+}
+
+func TestSignV4TrailerExpressSessionToken(t *testing.T) {
+	accessKeyID := "AKIAIOSFODNN7EXAMPLE"
+	secretAccessKeyID := "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+	sessionToken := "express-session-token"
+	location := "us-east-1"
+
+	t.Run("does not add unsigned X-Amz-Security-Token when x-amz-s3session-token is set", func(t *testing.T) {
+		payload := bytes.Repeat([]byte("a"), 16)
+		req := NewRequest(http.MethodPut, "/bucket--use1-az4--x-s3/object.txt", io.NopCloser(bytes.NewReader(payload)))
+		req.Host = "bucket--use1-az4--x-s3.s3express-use1-az4.us-east-1.amazonaws.com"
+		req.ContentLength = int64(len(payload))
+		req.Header.Set("X-Amz-Content-Sha256", "STREAMING-UNSIGNED-PAYLOAD-TRAILER")
+		req.Header.Set("x-amz-s3session-token", sessionToken)
+		trailer := http.Header{"X-Amz-Checksum-Crc32c": []string{"wdBDMA=="}}
+
+		signed := SignV4TrailerExpress(*req, accessKeyID, secretAccessKeyID, sessionToken, location, trailer)
+		defer signed.Body.Close()
+
+		if got := signed.Header.Get("X-Amz-Security-Token"); got != "" {
+			t.Errorf("X-Amz-Security-Token = %q, want empty when x-amz-s3session-token is set", got)
+		}
+		if got := signed.Header.Get("x-amz-s3session-token"); got != sessionToken {
+			t.Errorf("x-amz-s3session-token = %q, want %q", got, sessionToken)
+		}
+
+		// Verify Authorization signature matches the final outgoing headers.
+		reqTime, err := time.Parse(iso8601DateFormat, signed.Header.Get("X-Amz-Date"))
+		if err != nil {
+			t.Fatalf("Failed to parse X-Amz-Date: %v", err)
+		}
+		canonicalReq := getCanonicalRequest(*signed, v4IgnoredHeaders, getHashedPayload(*signed))
+		expectedSig := getSignature(
+			getSigningKey(secretAccessKeyID, location, reqTime, ServiceTypeS3Express),
+			getStringToSignV4(reqTime, location, canonicalReq, ServiceTypeS3Express),
+		)
+		expectedAuth := strings.Join([]string{
+			signV4Algorithm + " Credential=" + GetCredential(accessKeyID, location, reqTime, ServiceTypeS3Express),
+			"SignedHeaders=" + getSignedHeaders(*signed, v4IgnoredHeaders),
+			"Signature=" + expectedSig,
+		}, ", ")
+		if gotAuth := signed.Header.Get("Authorization"); gotAuth != expectedAuth {
+			t.Errorf("Authorization = %q, want %q", gotAuth, expectedAuth)
+		}
+	})
+
+	t.Run("sets X-Amz-Security-Token when x-amz-s3session-token is absent", func(t *testing.T) {
+		payload := bytes.Repeat([]byte("a"), 16)
+		req := NewRequest(http.MethodPut, "/bucket--use1-az4--x-s3/object.txt", io.NopCloser(bytes.NewReader(payload)))
+		req.Host = "bucket--use1-az4--x-s3.s3express-use1-az4.us-east-1.amazonaws.com"
+		req.ContentLength = int64(len(payload))
+		req.Header.Set("X-Amz-Content-Sha256", "STREAMING-UNSIGNED-PAYLOAD-TRAILER")
+		trailer := http.Header{"X-Amz-Checksum-Crc32c": []string{"wdBDMA=="}}
+
+		signed := SignV4TrailerExpress(*req, accessKeyID, secretAccessKeyID, sessionToken, location, trailer)
+		defer signed.Body.Close()
+
+		if got := signed.Header.Get("X-Amz-Security-Token"); got != sessionToken {
+			t.Errorf("X-Amz-Security-Token = %q, want %q", got, sessionToken)
+		}
+	})
+}
