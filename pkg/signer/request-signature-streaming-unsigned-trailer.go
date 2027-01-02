@@ -65,7 +65,7 @@ func getUSStreamLength(dataLen, chunkSize int64, trailers http.Header) int64 {
 // required for an unsigned aws-chunked streaming upload.
 func prepareUSStreamingRequest(req *http.Request, sessionToken string, dataLen int64, timestamp time.Time) {
 	setAwsChunkedContentEncoding(req)
-	if sessionToken != "" {
+	if sessionToken != "" && req.Header.Get("x-amz-s3session-token") == "" {
 		req.Header.Set("X-Amz-Security-Token", sessionToken)
 	}
 

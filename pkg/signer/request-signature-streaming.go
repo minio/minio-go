@@ -140,7 +140,7 @@ func prepareStreamingRequest(req *http.Request, sessionToken string, dataLen int
 	}
 	setAwsChunkedContentEncoding(req)
 
-	if sessionToken != "" {
+	if sessionToken != "" && req.Header.Get("x-amz-s3session-token") == "" {
 		req.Header.Set("X-Amz-Security-Token", sessionToken)
 	}
 
@@ -301,10 +301,8 @@ func (s *StreamingReader) setStreamingAuthHeader(req *http.Request, serviceType 
 	req.Header.Set("Authorization", auth)
 }
 
-// StreamingSignV4Express - provides chunked upload signatureV4 support by
-// implementing io.Reader.
-func StreamingSignV4Express(req *http.Request, accessKeyID, secretAccessKey, sessionToken,
-	region string, dataLen int64, reqTime time.Time, sh256 md5simd.Hasher,
+func streamingSignV4(req *http.Request, accessKeyID, secretAccessKey, sessionToken,
+	region, serviceType string, dataLen int64, reqTime time.Time, sh256 md5simd.Hasher,
 ) *http.Request {
 	// Set headers needed for streaming signature.
 	prepareStreamingRequest(req, sessionToken, dataLen, reqTime)
@@ -319,6 +317,7 @@ func StreamingSignV4Express(req *http.Request, accessKeyID, secretAccessKey, ses
 		secretAccessKey: secretAccessKey,
 		sessionToken:    sessionToken,
 		region:          region,
+		serviceType:     serviceType,
 		reqTime:         reqTime,
 		chunkBuf:        make([]byte, payloadChunkSize),
 		contentLen:      dataLen,
@@ -333,13 +332,11 @@ func StreamingSignV4Express(req *http.Request, accessKeyID, secretAccessKey, ses
 		req.Trailer = nil
 	}
 
-	// Add the request headers required for chunk upload signing.
-
 	// Compute the seed signature.
 	stReader.setSeedSignature(req)
 
 	// Set the authorization header with the seed signature.
-	stReader.setStreamingAuthHeader(req, ServiceTypeS3Express)
+	stReader.setStreamingAuthHeader(req, serviceType)
 
 	// Set seed signature as prevSignature for subsequent
 	// streaming signing process.
@@ -347,6 +344,14 @@ func StreamingSignV4Express(req *http.Request, accessKeyID, secretAccessKey, ses
 	req.Body = stReader
 
 	return req
+}
+
+// StreamingSignV4Express - provides chunked upload signatureV4 support by
+// implementing io.Reader.
+func StreamingSignV4Express(req *http.Request, accessKeyID, secretAccessKey, sessionToken,
+	region string, dataLen int64, reqTime time.Time, sh256 md5simd.Hasher,
+) *http.Request {
+	return streamingSignV4(req, accessKeyID, secretAccessKey, sessionToken, region, ServiceTypeS3Express, dataLen, reqTime, sh256)
 }
 
 // StreamingSignV4 - provides chunked upload signatureV4 support by
@@ -354,81 +359,14 @@ func StreamingSignV4Express(req *http.Request, accessKeyID, secretAccessKey, ses
 func StreamingSignV4(req *http.Request, accessKeyID, secretAccessKey, sessionToken,
 	region string, dataLen int64, reqTime time.Time, sh256 md5simd.Hasher,
 ) *http.Request {
-	// Set headers needed for streaming signature.
-	prepareStreamingRequest(req, sessionToken, dataLen, reqTime)
-
-	if req.Body == nil {
-		req.Body = io.NopCloser(bytes.NewReader([]byte("")))
-	}
-
-	stReader := &StreamingReader{
-		baseReadCloser:  req.Body,
-		accessKeyID:     accessKeyID,
-		secretAccessKey: secretAccessKey,
-		sessionToken:    sessionToken,
-		region:          region,
-		reqTime:         reqTime,
-		chunkBuf:        make([]byte, payloadChunkSize),
-		contentLen:      dataLen,
-		chunkNum:        1,
-		totalChunks:     int((dataLen+payloadChunkSize-1)/payloadChunkSize) + 1,
-		lastChunkSize:   int(dataLen % payloadChunkSize),
-		sh256:           sh256,
-	}
-	if len(req.Trailer) > 0 {
-		stReader.trailer = req.Trailer
-		// Remove...
-		req.Trailer = nil
-	}
-
-	// Add the request headers required for chunk upload signing.
-
-	// Compute the seed signature.
-	stReader.setSeedSignature(req)
-
-	// Set the authorization header with the seed signature.
-	stReader.setStreamingAuthHeader(req, ServiceTypeS3)
-
-	// Set seed signature as prevSignature for subsequent
-	// streaming signing process.
-	stReader.prevSignature = stReader.seedSignature
-	req.Body = stReader
-
-	return req
+	return streamingSignV4(req, accessKeyID, secretAccessKey, sessionToken, region, ServiceTypeS3, dataLen, reqTime, sh256)
 }
 
 // StreamingSignV4Outposts - provides chunked upload signatureV4 support for S3 on Outposts (service name s3-outposts).
 func StreamingSignV4Outposts(req *http.Request, accessKeyID, secretAccessKey, sessionToken,
 	region string, dataLen int64, reqTime time.Time, sh256 md5simd.Hasher,
 ) *http.Request {
-	prepareStreamingRequest(req, sessionToken, dataLen, reqTime)
-	if req.Body == nil {
-		req.Body = io.NopCloser(bytes.NewReader([]byte("")))
-	}
-	stReader := &StreamingReader{
-		baseReadCloser:  req.Body,
-		accessKeyID:     accessKeyID,
-		secretAccessKey: secretAccessKey,
-		sessionToken:    sessionToken,
-		region:          region,
-		serviceType:     ServiceTypeS3Outposts,
-		reqTime:         reqTime,
-		chunkBuf:        make([]byte, payloadChunkSize),
-		contentLen:      dataLen,
-		chunkNum:        1,
-		totalChunks:     int((dataLen+payloadChunkSize-1)/payloadChunkSize) + 1,
-		lastChunkSize:   int(dataLen % payloadChunkSize),
-		sh256:           sh256,
-	}
-	if len(req.Trailer) > 0 {
-		stReader.trailer = req.Trailer
-		req.Trailer = nil
-	}
-	stReader.setSeedSignature(req)
-	stReader.setStreamingAuthHeader(req, ServiceTypeS3Outposts)
-	stReader.prevSignature = stReader.seedSignature
-	req.Body = stReader
-	return req
+	return streamingSignV4(req, accessKeyID, secretAccessKey, sessionToken, region, ServiceTypeS3Outposts, dataLen, reqTime, sh256)
 }
 
 // Read - this method performs chunk upload signature providing a
